@@ -1,0 +1,69 @@
+# T.H.E.A. — Tomorrow's Homes Empowered by AI
+
+A home brain for Indian homes. ESP32 room nodes sense each room; a small hub (Raspberry Pi or any always-on PC) decides. It is **camera-free**, **works offline**, never sounds an alarm inside the home, and sends everything to people's phones.
+
+THEA is a product for many homes. It is not tied to any personal assistant.
+
+```bash
+python -m thea sim      # a whole simulated day, no hardware needed
+python -m pytest        # tests (29)
+```
+
+## What it does
+
+| Area | Capabilities |
+|---|---|
+| **Presence** | Who's in each room (mmWave radar sees people sitting still). Home/away from the hub watching its own Wi-Fi (works with any Jio/Airtel router, no router login). A main-door close plus an empty home confirms "away" sooner. Who's in which room only when sure (a band or tag, or only one person home). Opt-in per person. |
+| **Climate** | Learns each person's temperature per time of day from how they set the AC. Cools only occupied rooms. One compressor start at a time. A whole-home AC power budget: rooms with more people go first, others run 2 °C warmer (eco) or wait. Pre-cools a room when its owner's phone geofence says they're nearly home. A window open with the AC on → nudge, then pause. Rain with a window open → nudge. Cooler outside → "open the windows instead". AC health: cooling slower than its own normal → "filter dirty or gas low?". ACs off in a power cut. |
+| **Air & safety** | LPG, smoke, CO2, dust. Silent; phone alerts only. Must stay over threshold for a while before alerting (no false alarms). Gas and smoke go to everyone and repeat until acknowledged. Switches nothing during a gas leak (sparks). A sensor going silent is itself an alert. |
+| **Energy** | kWh per circuit per day/month. Monthly bill in ₹ on slab rates (**the shipped slabs are examples; copy your bill's**). Appliance detection from power jumps. Geyser left on (but not during a scheduled bath). Power cut: backup-hours estimate and load shedding. |
+| **Water** | Overhead tank: motor on when low, off when full. Dry-run protection (no water coming in → stop, lock out, retry). Max run time. Leak → motor off and urgent alert. Tank emptying fast → "tap left open?". Geyser heats before each person's bath time, only if they're home. |
+| **Lights** | Follow people and daylight. Warmer colour in the evening. Bedrooms never switch on by themselves at night; corridors get a dim path light. Away mode lights one room at a time after dark. |
+| **Security** | Door opened, or knocking, while everyone's out. Radar movement while everyone's out → quiet alert (likely a guest or a dead phone, so no siren). 11pm reminder for anything left open. |
+| **Learning** | Room use per hour of the week, usual arrival times, unusual night-time activity, unusual power use. |
+| **Platform** | MQTT; Home Assistant discovery; a local status page and API with per-person tokens (only token hashes stored; each person sees only their own presence and preferences); "forget me"; an MCP server so a household member's own AI assistant can read the home; Bluetooth Wi-Fi setup and over-the-air updates on the nodes. |
+
+## Layout
+
+```
+thea/hub.py            routes readings to modules, commands and alerts out
+thea/modules/          presence, climate, safety, energy, water, lights, security, learning
+thea/notify.py         phone alerts (ntfy / webhook), dedupe, escalation, acknowledgement
+thea/netscan.py        home Wi-Fi presence
+thea/mqtt_bridge.py    nodes <-> hub, Home Assistant discovery
+thea/api.py            local status page + API, per-person tokens
+thea/mcp_server.py     MCP over stdio, backed by the API
+thea/sim.py            simulated day in a Hyderabad flat
+firmware/room_node/    ESP32-S3 node: radar, SHT40, BH1750, IR blaster, window reed, BLE tags
+home.example.json      rooms, people, devices, tariff, bath times
+```
+
+## Running a real hub
+
+```bash
+cp home.example.json home.json            # edit rooms, people, devices
+pip install paho-mqtt                     # plus a Mosquitto broker on the hub
+python -m thea token sushen               # one token per person, shown once
+python -m thea run --home home.json --ntfy http://<hub>:8080
+```
+
+Phone alerts use [ntfy](https://ntfy.sh): run it on the hub and subscribe to your topic in the ntfy app. Each phone must keep a **fixed** private Wi-Fi address for the home network.
+
+## Room node (per room, about ₹2,000–3,000)
+
+ESP32-S3 DevKitC · HLK-LD2410C radar (LD2450 to count people) · SHT40 · BH1750 · IR LED with a transistor · reed switch for the window.
+
+```bash
+cd firmware/room_node
+cp include/node_config.example.h include/node_config.h   # room, devices, pins
+pio run -t upload
+```
+
+On first boot, set the Wi-Fi from Espressif's **ESP BLE Provisioning** app. The firmware hasn't been compiled or run on hardware yet.
+
+## Honest limits
+
+- Bluetooth identity only works with a band, watch or tag. Phones randomise their Bluetooth addresses.
+- Phones that are switched off look "away". That's why away-time alerts are quiet notifications, not sirens.
+- The heat model in the simulator is crude, so the "less AC energy" figure is illustrative, not a measured saving.
+- Gas, smoke and CO2 sensors need calibration and placement care. THEA complements a certified detector; it doesn't replace one.

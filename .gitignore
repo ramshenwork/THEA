@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+data/
+home.json
+firmware/room_node/include/node_config.h
+firmware/room_node/.pio/
+.venv/

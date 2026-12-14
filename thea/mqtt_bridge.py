@@ -1,0 +1,96 @@
+"""
+MQTT: how room nodes and the hub talk.
+
+  node -> hub   thea/<home>/<room>/<kind>     JSON reading, e.g.
+                thea/home/bedroom1/climate   {"temp": 27.4, "humidity": 61}
+  hub -> device thea/<home>/cmd/<device>      {"action": "set", "power": "on", ...}
+  hub -> anyone thea/<home>/status            retained JSON of hub.status()
+
+Also publishes Home Assistant MQTT discovery for room sensors, so a household
+already on Home Assistant sees THEA's sensors there.
+
+Needs `paho-mqtt` (pip install paho-mqtt) and a broker such as Mosquitto on
+the hub. The rest of THEA runs without either.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+
+from .model import Command, Reading
+
+logger = logging.getLogger(__name__)
+
+
+def topic_to_reading(home_id: str, topic: str, payload: bytes) -> Reading | None:
+    parts = topic.split("/")
+    if len(parts) != 4 or parts[0] != "thea" or parts[1] != home_id or parts[2] == "cmd":
+        return None
+    try:
+        value = json.loads(payload or b"{}")
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(value, dict):
+        value = {"value": value}
+    ts = float(value.pop("ts", 0) or 0)
+    node = str(value.pop("node", ""))
+    room = "" if parts[2] == "_" else parts[2]
+    return Reading(kind=parts[3], room=room, value=value, ts=ts, node=node)
+
+
+def command_topic(home_id: str, cmd: Command) -> tuple[str, str]:
+    return f"thea/{home_id}/cmd/{cmd.device}", json.dumps({"action": cmd.action, **cmd.params})
+
+
+def ha_discovery(home) -> list[tuple[str, str]]:
+    """Home Assistant discovery configs for each room's temperature and presence."""
+    out = []
+    for rid, room in home.rooms.items():
+        base = f"thea/{home.id}/{rid}"
+        out.append((f"homeassistant/sensor/thea_{rid}_temp/config", json.dumps({
+            "name": f"{room.name} temperature", "unique_id": f"thea_{rid}_temp",
+            "state_topic": f"{base}/climate", "value_template": "{{ value_json.temp }}",
+            "unit_of_measurement": "°C", "device_class": "temperature"})))
+        out.append((f"homeassistant/binary_sensor/thea_{rid}_presence/config", json.dumps({
+            "name": f"{room.name} presence", "unique_id": f"thea_{rid}_presence",
+            "state_topic": f"{base}/presence",
+            "value_template": "{{ 'ON' if value_json.present else 'OFF' }}",
+            "device_class": "occupancy"})))
+    return out
+
+
+class MQTTBridge:
+    def __init__(self, hub, host: str = "localhost", port: int = 1883,
+                 username: str = "", password: str = ""):
+        import paho.mqtt.client as mqtt   # optional dependency
+        self.hub = hub
+        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"thea-hub-{hub.home.id}")
+        if username:
+            self.client.username_pw_set(username, password)
+        self.client.on_connect = self._on_connect
+        self.client.on_message = self._on_message
+        self.client.connect(host, port, keepalive=30)
+        hub._publish = self.publish
+
+    def _on_connect(self, client, userdata, flags, reason, props=None):
+        client.subscribe(f"thea/{self.hub.home.id}/+/+")
+        for topic, payload in ha_discovery(self.hub.home):
+            client.publish(topic, payload, retain=True)
+        logger.info("mqtt connected")
+
+    def _on_message(self, client, userdata, msg):
+        r = topic_to_reading(self.hub.home.id, msg.topic, msg.payload)
+        if r:
+            self.hub.feed(r)
+
+    def publish(self, cmd: Command) -> None:
+        topic, payload = command_topic(self.hub.home.id, cmd)
+        self.client.publish(topic, payload, qos=1)
+
+    def publish_status(self) -> None:
+        self.client.publish(f"thea/{self.hub.home.id}/status",
+                            json.dumps(self.hub.status(), default=str), retain=True)
+
+    def loop_start(self) -> None:
+        self.client.loop_start()

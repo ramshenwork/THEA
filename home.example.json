@@ -1,0 +1,56 @@
+{
+  "id": "home",
+  "name": "Our home",
+  "city": "Hyderabad",
+  "lat": 17.39,
+  "lon": 78.49,
+  "timezone": "Asia/Kolkata",
+  "main_door": "main_door",
+
+  "people": [
+    {"id": "sushen", "name": "Sushen", "devices": ["aa:bb:cc:00:00:01"], "tags": ["aa:bb:cc:10:00:01"],
+     "tracking_consent": true, "notify": ["ntfy:thea-sushen"]},
+    {"id": "amma", "name": "Amma", "devices": ["aa:bb:cc:00:00:02"], "tags": ["aa:bb:cc:10:00:02"],
+     "tracking_consent": true, "notify": ["ntfy:thea-amma"]},
+    {"id": "nanna", "name": "Nanna", "devices": ["aa:bb:cc:00:00:03"], "tags": [],
+     "tracking_consent": true, "notify": ["ntfy:thea-nanna"]}
+  ],
+
+  "rooms": [
+    {"id": "bed_sushen", "name": "Sushen's room", "kind": "bedroom", "owner": "sushen",
+     "ac": {"id": "ac_sushen", "kw": 1.5}, "lights": ["light_sushen"], "windows": ["win_sushen"]},
+    {"id": "bed_parents", "name": "Parents' room", "kind": "bedroom", "owner": "amma",
+     "ac": {"id": "ac_parents", "kw": 1.5}, "lights": ["light_parents"], "windows": ["win_parents"]},
+    {"id": "hall", "name": "Hall", "kind": "hall",
+     "ac": {"id": "ac_hall", "kw": 2.0}, "lights": ["light_hall"], "windows": ["win_hall"]},
+    {"id": "kitchen", "name": "Kitchen", "kind": "kitchen", "lights": ["light_kitchen"]},
+    {"id": "corridor", "name": "Corridor", "kind": "corridor", "lights": ["light_corridor"]}
+  ],
+
+  "climate": {"default_c": 25, "max_ac_kw": 3.0, "stagger_s": 90, "empty_off_min": 10,
+              "conflict_rule": "average"},
+
+  "circuits": [
+    {"id": "main", "name": "Whole home", "kind": "main"},
+    {"id": "geyser", "name": "Geyser", "kind": "geyser", "on_w": 500, "max_on_min": 45,
+     "shed_on_cut": true},
+    {"id": "motor_main", "name": "Water motor", "kind": "motor", "on_w": 300}
+  ],
+
+  "appliances": {"AC (1.5 ton)": 1450, "AC (2 ton)": 1900, "Geyser": 2000,
+                 "Water motor": 750, "Iron": 1000, "Microwave": 1200, "Fridge": 150},
+
+  "water": {"tank": "overhead", "motor": "motor_main", "low_pct": 25, "high_pct": 95,
+            "geyser": "geyser"},
+
+  "baths": [
+    {"person": "sushen", "time": "07:30", "days": "mon-sat"},
+    {"person": "nanna", "time": "06:30", "days": "daily"}
+  ],
+
+  "tariff": {
+    "name": "EXAMPLE slabs - copy the real rates from your TSSPDCL bill",
+    "fixed_per_month": 50.0,
+    "slabs": [[50, 1.95], [100, 3.10], [200, 4.80], [300, 7.70], [400, 9.00], [800, 9.50], [null, 10.00]]
+  }
+}
