@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 def topic_to_reading(home_id: str, topic: str, payload: bytes) -> Reading | None:
     parts = topic.split("/")
-    if len(parts) != 4 or parts[0] != "thea" or parts[1] != home_id or parts[2] == "cmd":
+    if len(parts) != 4 or parts[0] != "thea" or parts[1] != home_id or parts[2] in ("cmd", "config"):
         return None
     try:
         value = json.loads(payload or b"{}")

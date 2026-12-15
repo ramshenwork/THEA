@@ -84,8 +84,25 @@ def test_strangers_wifi_devices_are_not_recorded():
 
 def test_node_secrets_are_unique():
     from thea.security import node_secret
-    a, b = node_secret("hall"), node_secret("hall")
+    a, b = node_secret("node-hall", "room", "home", "hall"), node_secret("node-hall", "room", "home", "hall")
     assert a != b and "mosquitto_passwd" in a and "CHANGE_ME" not in a
+
+
+def test_each_node_may_only_send_its_own_kind():
+    from thea.security import node_acl
+    kitchen = node_acl("home", "node-kitchen", "kitchen", "kitchen").splitlines()
+    assert "topic write thea/home/kitchen/gas" in kitchen
+    assert not any("presence" in l or "cmd" in l and "write" in l for l in kitchen)
+    water = node_acl("home", "node-water", "water")
+    assert "topic write thea/home/_/tank" in water and "power" not in water
+    with pytest.raises(ValueError):
+        from thea.security import node_secret
+        node_secret("node-x", "room", "home")              # room node without a room
+
+
+def test_hub_does_not_read_its_own_config_topic_as_a_reading():
+    from thea.mqtt_bridge import topic_to_reading
+    assert topic_to_reading("home", "thea/home/config/tags", b'["aa"]') is None
 
 
 @pytest.mark.skipif(not shutil.which("openssl"), reason="needs openssl")

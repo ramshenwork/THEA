@@ -5,7 +5,8 @@ python -m thea scan   list devices on this Wi-Fi network (run only on your own n
 python -m thea token  <person>   issue an API token for a household member
 python -m thea mcp    --hub https://thea.local:8420 --token <token> [--ca data/tls/ca.pem]
 python -m thea certs  [--host thea.local]    make the home's own TLS certificates (no internet)
-python -m thea node-secret <room>            MQTT password + setup code for one room node
+python -m thea node-secret <node> --type room|kitchen|door|energy|water|inverter [--room <room>]
+                                             a node's login, permissions and setup code
 """
 
 from __future__ import annotations
@@ -41,7 +42,9 @@ def main() -> None:
     certs.add_argument("--host", default="thea.local")
     certs.add_argument("--dir", default="data/tls")
     ns = sub.add_parser("node-secret")
-    ns.add_argument("room")
+    ns.add_argument("node", help="a unique id, e.g. node-bed1")
+    ns.add_argument("--type", required=True)
+    ns.add_argument("--room", default="")
     ns.add_argument("--home", default="home.json")
     a = ap.parse_args()
 
@@ -67,10 +70,14 @@ def main() -> None:
             print("wrote", f)
     elif a.cmd == "node-secret":
         from .model import Home
-        from .security import node_secret
-        if a.room not in Home.load(a.home).rooms:
+        from .security import NODE_TYPES, node_secret
+        home = Home.load(a.home)
+        if NODE_TYPES.get(a.type, {}).get("room") and a.room not in home.rooms:
             raise SystemExit(f"no room '{a.room}' in {a.home}")
-        print(node_secret(a.room))
+        try:
+            print(node_secret(a.node, a.type, home.id, a.room))
+        except ValueError as exc:
+            raise SystemExit(str(exc))
     else:
         _run(a)
 

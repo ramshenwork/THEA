@@ -60,22 +60,56 @@ def _secret(n: int, alphabet: str = string.ascii_letters + string.digits) -> str
     return "".join(secrets.choice(alphabet) for _ in range(n))
 
 
-def node_secret(room: str) -> str:
-    """Fresh, unique secrets for one node. Shown once; only the broker keeps a hash."""
+# What each kind of node may publish. The broker refuses everything else, so a
+# hacked node can't fake another sensor or send commands.
+NODE_TYPES = {
+    "room":     {"room": True,  "kinds": ["presence", "climate", "lux", "contact", "ble", "co2", "pm25"],
+                 "controls": "its room's AC"},
+    "kitchen":  {"room": True,  "kinds": ["gas", "smoke", "leak"], "controls": ""},
+    "door":     {"room": True,  "kinds": ["contact", "vibration"], "controls": ""},
+    "energy":   {"room": False, "kinds": ["power"], "controls": "the geyser relay"},
+    "water":    {"room": False, "kinds": ["tank"], "controls": "the motor"},
+    "inverter": {"room": False, "kinds": ["inverter"], "controls": ""},
+}
+
+
+def node_acl(home_id: str, node: str, node_type: str, room: str = "") -> str:
+    t = NODE_TYPES[node_type]
+    seg = room if t["room"] else "_"
+    lines = [f"user {node}", f"topic write thea/{home_id}/{node}/status"]
+    lines += [f"topic write thea/{home_id}/{seg}/{k}" for k in t["kinds"]]
+    lines += [f"topic read thea/{home_id}/cmd/#", f"topic read thea/{home_id}/config/#"]
+    return "\n".join(lines)
+
+
+def node_secret(node: str, node_type: str, home_id: str, room: str = "") -> str:
+    """Fresh, unique secrets for one node. Shown once; the broker keeps only a hash."""
+    if node_type not in NODE_TYPES:
+        raise ValueError(f"type must be one of {', '.join(NODE_TYPES)}")
+    if NODE_TYPES[node_type]["room"] and not room:
+        raise ValueError(f"a {node_type} node needs --room")
+    if not node.replace("-", "").replace("_", "").isalnum():
+        raise ValueError("node id: letters, digits, - and _ only")
     mqtt_pass, pop, ota = _secret(24), _secret(10), _secret(20)
-    return f"""Node secrets for room '{room}' (shown once, keep them out of git):
+    room_line = f'#define THEA_ROOM      "{room if NODE_TYPES[node_type]["room"] else "_"}"'
+    return f"""Secrets for node '{node}' ({node_type}). Shown once; keep them out of git.
 
-1. On the hub, add the node's MQTT login (the broker stores only a hash):
-   sudo mosquitto_passwd -b /etc/mosquitto/passwd {room} '{mqtt_pass}'
+1. On the hub, give the node its login (the broker stores only a hash):
+   sudo mosquitto_passwd -b /etc/mosquitto/passwd {node} '{mqtt_pass}'
 
-2. In firmware/room_node/include/node_config.h:
-   #define THEA_ROOM    "{room}"
-   #define MQTT_USER    "{room}"
-   #define MQTT_PASS    "{mqtt_pass}"
-   #define PROV_POP     "{pop}"
-   #define OTA_PASSWORD "{ota}"
+2. And what it's allowed to do. Append to /etc/mosquitto/thea.acl, then
+   sudo systemctl reload mosquitto:
 
-3. Paste data/tls/ca.pem into THEA_CA_PEM in the same file.
+{node_acl(home_id, node, node_type, room)}
+
+3. In firmware/config/{node_type}/node_config.h:
+   #define THEA_HOME      "{home_id}"
+   #define THEA_NODE      "{node}"
+   {room_line}
+   #define MQTT_PASS      "{mqtt_pass}"
+   #define PROV_POP       "{pop}"
+   #define OTA_PASSWORD   "{ota}"
+   and paste data/tls/ca.pem into THEA_CA_PEM.
 
 The setup code ({pop}) is what the phone app asks for when you give the node
-its Wi-Fi. Without it, nobody nearby can take over the node during setup."""
+its Wi-Fi. Without it, nobody nearby can take the node over during setup."""

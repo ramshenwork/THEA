@@ -1,11 +1,12 @@
-# The hub: everything under thea/ (it reads all rooms and sends all commands)
+# THEA broker permissions. Copy to /etc/mosquitto/thea.acl.
+
+# The hub: reads every node, sends commands, publishes the tag allowlist.
 user hub
 topic readwrite thea/#
 topic write homeassistant/#
 
-# Room nodes log in with their room id as the username (from `thea node-secret`).
-# A node may only publish its own room's readings and status, read commands
-# and the tag allowlist. It cannot fake another room, or send commands.
-pattern write thea/+/%u/#
-pattern read  thea/+/cmd/#
-pattern read  thea/+/config/#
+# Each node gets its own block, printed by
+#   python -m thea node-secret <node> --type <type> [--room <room>]
+# A node may publish only its own kinds of reading for its own room, and its
+# status. It can read commands and config, but never send a command.
+# Paste those blocks below this line.

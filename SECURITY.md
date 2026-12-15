@@ -25,10 +25,12 @@ for 30 minutes.
 - Room nodes talk to the hub over MQTT with **TLS**, and only to a hub whose
   certificate is signed by the **home's own CA** (`python -m thea certs`, made
   on the hub, no outside authority). A fake hub is refused.
-- Every node has its **own login** (`python -m thea node-secret <room>`). The
-  broker (`deploy/mosquitto.conf`, `deploy/thea.acl`) lets a node publish only
-  its own room, so a compromised node can't fake the gas sensor in the kitchen
-  or send commands.
+- Every node has its **own login** (`python -m thea node-secret <node> --type ...`),
+  and the broker (`deploy/mosquitto.conf`, `deploy/thea.acl`) lets it publish
+  only its own kinds of reading for its own room. A compromised bedroom node
+  can't fake the kitchen gas sensor, and no node can send commands.
+- Relays (motor, geyser) and the AC have limits **on the node**, so even a
+  wrong command or a dead hub can't run them indefinitely.
 - The status page and API use the same TLS certificates and per-person tokens.
 - Wi-Fi passwords are never in the firmware; nodes get them over Bluetooth at
   setup, protected by a per-node setup code.

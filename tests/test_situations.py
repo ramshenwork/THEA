@@ -147,3 +147,38 @@ def test_sixteen_days_learn_routine_and_flag_a_3am_kitchen(errors):
     unusual = [s.alert.title for s in hub.notifier.sent if "Unusual" in s.alert.title]
     assert not errors()
     assert unusual == ["Unusual: Kitchen in use"]        # and nothing else over 16 normal days
+
+
+# Exactly what each firmware sends (firmware/src/<node>/main.cpp), on the topics it uses.
+FIRMWARE_MESSAGES = [
+    ("thea/home/bed_sushen/presence", {"present": True, "targets": 1, "moving": False}),
+    ("thea/home/bed_sushen/climate", {"temp": 27.4, "humidity": 61.2}),
+    ("thea/home/bed_sushen/lux", {"lux": 120}),
+    ("thea/home/bed_sushen/contact", {"id": "win_sushen", "open": True}),
+    ("thea/home/bed_sushen/ble", {"addr": "aa:bb:cc:10:00:01", "rssi": -63}),
+    ("thea/home/bed_sushen/co2", {"ppm": 850}),
+    ("thea/home/bed_sushen/pm25", {"ppm": 34}),
+    ("thea/home/kitchen/gas", {"ppm": 42}),
+    ("thea/home/kitchen/smoke", {"detected": False}),
+    ("thea/home/kitchen/leak", {"id": "leak_sink", "wet": False}),
+    ("thea/home/_/power", {"circuit": "geyser", "watts": 2010}),
+    ("thea/home/_/tank", {"level_pct": 63}),
+    ("thea/home/_/inverter", {"mains": False, "battery_v": 12.31, "cells_12v": 1,
+                              "battery_wh": 1800}),
+    ("thea/home/hall/contact", {"id": "main_door", "open": False}),
+    ("thea/home/hall/vibration", {"level": 7, "threshold": 5}),
+]
+
+
+def test_hub_accepts_every_message_the_firmware_sends():
+    from thea.security import NODE_TYPES
+    hub, t = make()
+    for topic, value in FIRMWARE_MESSAGES:
+        r = topic_to_reading("home", topic, json.dumps({**value, "node": "n1"}).encode())
+        assert r is not None, topic
+        hub.feed(r)
+    hub.feed(topic_to_reading("home", "thea/home/node-water/status", b"online"))
+    assert hub.rejected == {}
+    assert hub.status()["nodes"] == {"node-water": "online"}
+    allowed = {k for t_ in NODE_TYPES.values() for k in t_["kinds"]}
+    assert {tp.rsplit("/", 1)[1] for tp, _ in FIRMWARE_MESSAGES} <= allowed   # broker lets them through

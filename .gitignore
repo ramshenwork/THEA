@@ -6,3 +6,8 @@ home.json
 firmware/room_node/include/node_config.h
 firmware/room_node/.pio/
 .venv/
+
+# firmware build output and per-node secrets
+.pio/
+firmware/.pio/
+**/node_config.h

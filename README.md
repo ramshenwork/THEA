@@ -38,7 +38,10 @@ thea/mqtt_bridge.py    nodes <-> hub, Home Assistant discovery
 thea/api.py            local status page + API, per-person tokens
 thea/mcp_server.py     MCP over stdio, backed by the API
 thea/sim.py            simulated day in a Hyderabad flat
-firmware/room_node/    ESP32-S3 node: radar, SHT40, BH1750, IR blaster, window reed, BLE tags
+firmware/              one PlatformIO project, six node types (see below)
+  lib/thea_node/       shared: Bluetooth Wi-Fi setup, TLS MQTT, updates, watchdog, fail-safe relays
+  src/<node>/          room, kitchen, energy, water, inverter, door
+  config/<node>/       node_config.example.h per node type
 home.example.json      rooms, people, devices, tariff, bath times
 ```
 
@@ -53,21 +56,50 @@ python -m thea run --home home.json --ntfy http://<hub>:8080
 
 Phone alerts use [ntfy](https://ntfy.sh): run it on the hub and subscribe to your topic in the ntfy app. Each phone must keep a **fixed** private Wi-Fi address for the home network.
 
-## Room node (per room, about ₹2,000–3,000)
+## Nodes
 
-ESP32-S3 DevKitC · HLK-LD2410C radar (LD2450 to count people) · SHT40 · BH1750 · IR LED with a transistor · reed switch for the window.
+| Node | Hardware | Sends | Controls |
+|---|---|---|---|
+| `room` (one per room) | ESP32-S3 DevKitC-1, LD2410C radar, SHT40, BH1750, IR LED + transistor, window reed; optional SCD40 (CO2), PMS5003 (PM2.5) | presence, temperature, humidity, light, window, household tags, CO2, PM2.5 | the room's AC, by IR |
+| `kitchen` | ESP32, MQ-6, smoke detector module, leak probes | gas, smoke, leaks | — |
+| `energy` | ESP32, PZEM-004T v3 per circuit, contactor | watts per circuit | geyser |
+| `water` | ESP32, JSN-SR04T, contactor | tank level | motor |
+| `inverter` | ESP32, mains-detect optocoupler, battery divider | power cut, battery voltage | — |
+| `door` | ESP32, reed switch, SW-420 | open/closed, force on the door | — |
+
+Nodes with a relay keep their own hard limits whatever the hub says: the motor
+stops when the tank is full, after 45 min, if the level sensor goes quiet, or if
+the hub is unreachable for 2 min; the geyser stops after its maximum time or if
+the hub is gone for 5 min. The room node turns its AC off if the hub is
+unreachable and the room has been empty for 30 min.
+
+### Setting up a node
 
 ```bash
-cd firmware/room_node
-cp include/node_config.example.h include/node_config.h   # room, devices, pins
-pio run -t upload
+python -m thea certs                                   # once per home
+python -m thea node-secret node-bed1 --type room --room bed_sushen
+cd firmware
+cp config/room/node_config.example.h config/room/node_config.h
+# paste the secrets it printed + data/tls/ca.pem; pick your AC brand and pins
+pio run -e room -t upload
 ```
 
-On first boot, set the Wi-Fi from Espressif's **ESP BLE Provisioning** app. The firmware hasn't been compiled or run on hardware yet.
+On first boot, give it the Wi-Fi from Espressif's **ESP BLE Provisioning**
+app, using the setup code `node-secret` printed. Name the hub `thea` so nodes
+find it as `thea.local`.
+
+`./check.sh` compiles all six with dummy secrets (nothing is flashed). A real
+build refuses to compile without a config file or with any `CHANGE_ME` left.
+
+All six compile (PlatformIO, Arduino core 2.0.x). None has run on real
+hardware yet: radar range, your AC's IR code, sensor readings and Wi-Fi setup
+still need trying on the actual boards.
 
 ## Honest limits
 
 - Bluetooth identity only works with a band, watch or tag. Phones randomise their Bluetooth addresses.
 - Phones that are switched off look "away". That's why away-time alerts are quiet notifications, not sirens.
 - The heat model in the simulator is crude, so the "less AC energy" figure is illustrative, not a measured saving.
+- The plain ESP32 builds use about 90% of their update slot (Bluetooth setup is large). Fine for now; a bigger feature later may need an ESP32 with 8 MB flash.
+- Lights have no firmware yet (version 2).
 - Gas, smoke and CO2 sensors need calibration and placement care. THEA complements a certified detector; it doesn't replace one.
