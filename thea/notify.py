@@ -8,8 +8,11 @@ Alerts go to phones, never to a siren in the home.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
+import socket
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 
@@ -37,8 +40,9 @@ class _Active:
 
 class Notifier:
     def __init__(self, home, ntfy_url: str = "", escalate_every_s: float = 120,
-                 escalate_max: int = 5, send=None):
+                 escalate_max: int = 5, send=None, allow_internet: bool = False):
         self.home = home
+        self.allow_internet = allow_internet
         self.ntfy_url = ntfy_url.rstrip("/")
         self.escalate_every_s = escalate_every_s
         self.escalate_max = escalate_max
@@ -94,6 +98,12 @@ class Notifier:
 
     def _deliver(self, channel: str, a: Alert, repeat: int) -> None:
         title = a.title + (f" (reminder {repeat})" if repeat else "")
+        target = (self.ntfy_url if channel.startswith("ntfy:") else
+                  channel.split(":", 1)[1] if channel.startswith("webhook:") else "")
+        if target and not self.allow_internet and not is_local_url(target):
+            logger.warning("not sending %s to %s: outside the home network and privacy.internet "
+                           "is off", a.key, urllib.parse.urlsplit(target).hostname)
+            return
         if channel.startswith("ntfy:") and self.ntfy_url:
             topic = channel.split(":", 1)[1]
             prio = {"urgent": "5", "warn": "4"}.get(a.level, "3")
@@ -110,3 +120,21 @@ class Notifier:
             urllib.request.urlopen(req, timeout=5).close()
         else:
             logger.warning("ALERT [%s] %s: %s", a.level, title, a.message)
+
+
+LOCAL_NETS = [ipaddress.ip_network(n) for n in
+              ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8",
+               "100.64.0.0/10", "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10")]
+
+
+def is_local_url(url: str) -> bool:
+    """True if the URL's host is on the home network (or a VPN range), never the internet."""
+    host = urllib.parse.urlsplit(url).hostname or ""
+    if host == "localhost" or host.endswith(".local") or host.endswith(".lan"):
+        return True
+    try:
+        addrs = {ai[4][0] for ai in socket.getaddrinfo(host, None)}
+    except OSError:
+        return False
+    return bool(addrs) and all(any(ipaddress.ip_address(a.split("%")[0]) in n for n in LOCAL_NETS)
+                               for a in addrs)

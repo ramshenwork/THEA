@@ -16,10 +16,20 @@
 //
 // Works offline: if the hub is unreachable and the room has been empty for
 // OFFLINE_AC_OFF_MIN, the node turns the AC off itself. It never beeps.
+//
+// Local and private by design:
+//   * talks only to the hub on the home network; no cloud, no vendor servers
+//   * MQTT over TLS, and only to a hub signed by the home's own CA (pinned)
+//   * its own MQTT login; the broker only lets it publish its own room
+//   * Bluetooth: reports only the household's registered tags (list pushed by
+//     the hub); neighbours' phones and earbuds are dropped on the node
+//   * unique setup code and update password; won't compile with the examples
 
 #include <Arduino.h>
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <WiFiProv.h>
+#include <esp_task_wdt.h>
 #include <ArduinoOTA.h>
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
@@ -34,9 +44,16 @@
 
 #include "node_config.h"
 
-static const char *PROV_POP = "thea1234";   // proof-of-possession shown in the setup guide
+// ---- refuse to build with example secrets -------------------------------
+constexpr bool sameStr(const char *a, const char *b) {
+  return *a == *b && (*a == 0 || sameStr(a + 1, b + 1));
+}
+static_assert(!sameStr(MQTT_PASS, "CHANGE_ME"), "Set MQTT_PASS (python -m thea node-secret <room>)");
+static_assert(!sameStr(PROV_POP, "CHANGE_ME"), "Set PROV_POP (python -m thea node-secret <room>)");
+static_assert(!sameStr(OTA_PASSWORD, "CHANGE_ME"), "Set OTA_PASSWORD (python -m thea node-secret <room>)");
+static_assert(sizeof(MQTT_PASS) > 16, "MQTT_PASS is too short");
 
-WiFiClient net;
+WiFiClientSecure net;
 PubSubClient mqtt(net);
 ld2410 radar;
 Adafruit_SHT4x sht4;
@@ -49,6 +66,10 @@ bool lastPresent = false, lastWindowOpen = false;
 uint32_t lastPresenceTx = 0, lastClimateTx = 0, lastBleScan = 0;
 uint32_t lastSeenPresent = 0, hubLostAt = 0;
 bool acOnLocal = false, offlineOffDone = false;
+
+static const int MAX_TAGS = 16;
+String allowedTags[MAX_TAGS];           // pushed by the hub (thea/<home>/config/tags)
+int allowedCount = 0;
 
 String topic(const char *kind) {
   return String("thea/") + THEA_HOME + "/" + THEA_ROOM + "/" + kind;
@@ -78,6 +99,16 @@ void sendAc(bool on, int setpoint) {
 void onMessage(char *t, byte *payload, unsigned int len) {
   JsonDocument doc;
   if (deserializeJson(doc, payload, len)) return;
+  if (String(t).endsWith("/config/tags")) {       // household tag allowlist
+    allowedCount = 0;
+    for (JsonVariant v : doc.as<JsonArray>()) {
+      if (allowedCount >= MAX_TAGS) break;
+      String a = v.as<String>();
+      a.toLowerCase();
+      allowedTags[allowedCount++] = a;
+    }
+    return;
+  }
   const char *action = doc["action"] | "";
   if (strcmp(action, "off") == 0) {
     sendAc(false, 26);
@@ -117,8 +148,12 @@ void ensureMqtt() {
   if (WiFi.status() != WL_CONNECTED || millis() - lastTry < 5000) return;
   lastTry = millis();
   String id = String("thea-") + THEA_NODE;
-  if (mqtt.connect(id.c_str(), MQTT_USER, MQTT_PASS)) {
+  String will = topic("status");
+  // If the node drops off, the broker tells the hub "offline" on its behalf.
+  if (mqtt.connect(id.c_str(), MQTT_USER, MQTT_PASS, will.c_str(), 1, true, "offline")) {
+    mqtt.publish(will.c_str(), "online", true);
     mqtt.subscribe((String("thea/") + THEA_HOME + "/cmd/" + AC_DEVICE).c_str(), 1);
+    mqtt.subscribe((String("thea/") + THEA_HOME + "/config/tags").c_str(), 1);
     offlineOffDone = false;
     Serial.println("hub connected");
   }
@@ -176,17 +211,26 @@ void readWindow() {
   publish("contact", d);
 }
 
+bool isHouseholdTag(String addr) {
+  addr.toLowerCase();
+  for (int i = 0; i < allowedCount; i++)
+    if (allowedTags[i] == addr) return true;
+  return false;
+}
+
 void scanTags() {
-  if (!bleScan || millis() - lastBleScan < 15000 || !mqtt.connected()) return;
+  if (!bleScan || allowedCount == 0 || millis() - lastBleScan < 15000 || !mqtt.connected()) return;
   lastBleScan = millis();
   BLEScanResults *found = bleScan->start(2, false);  // 2 s passive scan
   for (int i = 0; found && i < found->getCount(); i++) {
     BLEAdvertisedDevice dev = found->getDevice(i);
     if (dev.getRSSI() < -85) continue;
+    String addr = dev.getAddress().toString().c_str();
+    if (!isHouseholdTag(addr)) continue;       // strangers' devices never leave the node
     JsonDocument d;
-    d["addr"] = dev.getAddress().toString().c_str();
+    d["addr"] = addr;
     d["rssi"] = dev.getRSSI();
-    publish("ble", d);                         // the hub ignores unregistered addresses
+    publish("ble", d);
   }
   bleScan->clearResults();
 }
@@ -213,7 +257,11 @@ void setup() {
   pinMode(PIN_WINDOW, INPUT_PULLUP);
   Serial.printf("THEA node %s: radar=%d sht=%d lux=%d\n", THEA_NODE, haveRadar, haveSht, haveLux);
 
+  esp_task_wdt_init(30, true);                 // stuck for 30 s -> reboot
+  esp_task_wdt_add(NULL);
+
   startWifi();
+  net.setCACert(THEA_CA_PEM);                  // only the home's hub is trusted
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
   mqtt.setCallback(onMessage);
   mqtt.setBufferSize(512);
@@ -227,6 +275,7 @@ void setup() {
 }
 
 void loop() {
+  esp_task_wdt_reset();
   ArduinoOTA.handle();
   ensureMqtt();
   mqtt.loop();

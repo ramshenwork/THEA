@@ -155,7 +155,14 @@ def make_handler(hub, tokens: Tokens, lock: threading.Lock):
 
 
 def serve(hub, tokens: Tokens, host: str = "0.0.0.0", port: int = 8420,
-          lock: threading.Lock | None = None) -> ThreadingHTTPServer:
+          lock: threading.Lock | None = None, certfile: str = "",
+          keyfile: str = "") -> ThreadingHTTPServer:
     server = ThreadingHTTPServer((host, port), make_handler(hub, tokens, lock or threading.Lock()))
+    if certfile and keyfile:
+        import ssl
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(certfile, keyfile)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server

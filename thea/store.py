@@ -55,6 +55,13 @@ class Store:
                              "DO UPDATE SET value = excluded.value", (key, json.dumps(value)))
             self._db.commit()
 
+    def prune(self, before: float) -> int:
+        """Delete raw events older than `before`. Learned averages are kept."""
+        with self._lock:
+            n = self._db.execute("DELETE FROM events WHERE ts < ?", (before,)).rowcount
+            self._db.commit()
+        return n
+
     def forget_person(self, person: str) -> int:
         """Right to be forgotten: drop a person's events and learned data."""
         with self._lock:

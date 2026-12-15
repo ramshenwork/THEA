@@ -1,16 +1,27 @@
 // Copy to node_config.h and edit. node_config.h is git-ignored.
+// Get the secrets from the hub:  python -m thea node-secret <room>
 // Wi-Fi is NOT set here: the node gets it over Bluetooth from the phone on
-// first boot (ESP BLE Provisioning app), so no passwords live in the code.
+// first boot (ESP BLE Provisioning app), so no Wi-Fi password lives in the code.
+// The firmware refuses to compile while any secret below is still the example.
 #pragma once
 
 #define THEA_HOME      "home"          // home.json "id"
-#define THEA_ROOM      "bed_sushen"    // home.json room id this node sits in
+#define THEA_ROOM      "bed_sushen"    // home.json room id; also the node's MQTT username
 #define THEA_NODE      "node-bed1"     // unique per node
-#define MQTT_HOST      "thea.local"    // the hub
-#define MQTT_PORT      1883
-#define MQTT_USER      ""
-#define MQTT_PASS      ""
-#define OTA_PASSWORD   "change-me"     // required for over-the-air updates
+#define MQTT_HOST      "thea.local"    // the hub, on the home network only
+#define MQTT_PORT      8883            // TLS
+#define MQTT_USER      THEA_ROOM
+#define MQTT_PASS      "CHANGE_ME"     // from `thea node-secret`
+#define PROV_POP       "CHANGE_ME"     // Bluetooth setup code, from `thea node-secret`
+#define OTA_PASSWORD   "CHANGE_ME"     // from `thea node-secret`
+
+// The home's CA certificate (data/tls/ca.pem from `thea certs`). The node only
+// talks to a hub whose certificate was signed by this, so a fake hub is refused.
+static const char THEA_CA_PEM[] = R"PEM(
+-----BEGIN CERTIFICATE-----
+PASTE data/tls/ca.pem HERE
+-----END CERTIFICATE-----
+)PEM";
 
 // Devices this node controls (ids from home.json)
 #define AC_DEVICE      "ac_sushen"

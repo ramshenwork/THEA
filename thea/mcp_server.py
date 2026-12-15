@@ -34,15 +34,17 @@ TOOLS = [
 
 
 class HubClient:
-    def __init__(self, base: str, token: str):
+    def __init__(self, base: str, token: str, ca: str = ""):
+        import ssl
         self.base, self.token = base.rstrip("/"), token
+        self.ctx = ssl.create_default_context(cafile=ca) if ca else None
 
     def call(self, method: str, path: str, body: dict | None = None):
         req = urllib.request.Request(self.base + path, method=method,
                                      data=json.dumps(body).encode() if body is not None else None,
                                      headers={"Authorization": f"Bearer {self.token}",
                                               "Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with urllib.request.urlopen(req, timeout=10, context=self.ctx) as r:
             return json.loads(r.read())
 
 
@@ -84,8 +86,8 @@ def handle(msg: dict, hub: HubClient) -> dict | None:
     return {"jsonrpc": "2.0", "id": mid, "result": result}
 
 
-def run(hub_url: str, token: str) -> None:
-    hub = HubClient(hub_url, token)
+def run(hub_url: str, token: str, ca: str = "") -> None:
+    hub = HubClient(hub_url, token, ca)
     for line in sys.stdin:
         line = line.strip()
         if not line:

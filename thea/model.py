@@ -87,6 +87,7 @@ class Home:
     appliances: dict[str, float]
     baths: list[dict]
     main_door: str = "main_door"
+    privacy: dict = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: str | Path) -> "Home":
@@ -111,6 +112,7 @@ class Home:
             appliances=d.get("appliances", {}),
             baths=d.get("baths", []),
             main_door=d.get("main_door", "main_door"),
+            privacy={**PRIVACY_DEFAULTS, **d.get("privacy", {})},
         )
 
     def window_room(self, contact: str) -> str | None:
@@ -119,6 +121,13 @@ class Home:
                 return r.id
         return None
 
+
+# Offline by default: nothing leaves the home network unless the household turns it on.
+PRIVACY_DEFAULTS = {
+    "internet": False,          # master switch for anything outside the home network
+    "weather": "off",           # "off" | "sensor" (outdoor node) | "open-meteo" (needs internet)
+    "retention_days": 90,       # raw events older than this are deleted
+}
 
 CLIMATE_DEFAULTS = {
     "default_c": 25.0,            # until THEA has learned someone

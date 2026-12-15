@@ -100,6 +100,8 @@ class WaterModule(Module):
 
     def tick(self, now: float) -> None:
         cfg = self.cfg
+        if self.hub.energy.mains_cut_at is not None and self.motor_on_at is not None:
+            self._motor_off(now, "power cut: the pump has stopped")   # not a dry run
         if self.motor_on_at is not None and self.level is not None:
             ran = now - self.motor_on_at
             rise = self.level - (self.motor_start_level or self.level)

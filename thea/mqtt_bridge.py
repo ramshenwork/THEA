@@ -29,11 +29,19 @@ def topic_to_reading(home_id: str, topic: str, payload: bytes) -> Reading | None
         return None
     try:
         value = json.loads(payload or b"{}")
-    except json.JSONDecodeError:
-        return None
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        if parts[3] != "status":
+            return None
+        value = {}
     if not isinstance(value, dict):
         value = {"value": value}
-    ts = float(value.pop("ts", 0) or 0)
+    if parts[3] == "status" and isinstance(payload, (bytes, bytearray)) \
+            and payload.strip() in (b"online", b"offline"):
+        value = {"value": payload.strip().decode()}
+    try:
+        ts = float(value.pop("ts", 0) or 0)
+    except (TypeError, ValueError):
+        ts = 0.0
     node = str(value.pop("node", ""))
     room = "" if parts[2] == "_" else parts[2]
     return Reading(kind=parts[3], room=room, value=value, ts=ts, node=node)
@@ -41,6 +49,12 @@ def topic_to_reading(home_id: str, topic: str, payload: bytes) -> Reading | None
 
 def command_topic(home_id: str, cmd: Command) -> tuple[str, str]:
     return f"thea/{home_id}/cmd/{cmd.device}", json.dumps({"action": cmd.action, **cmd.params})
+
+
+def tag_allowlist(home) -> list[str]:
+    """Bluetooth tags nodes may report. Everything else they hear (neighbours'
+    phones, earbuds) is dropped on the node and never leaves it."""
+    return sorted(t.lower() for p in home.people.values() if p.tracking_consent for t in p.tags)
 
 
 def ha_discovery(home) -> list[tuple[str, str]]:
@@ -62,12 +76,14 @@ def ha_discovery(home) -> list[tuple[str, str]]:
 
 class MQTTBridge:
     def __init__(self, hub, host: str = "localhost", port: int = 1883,
-                 username: str = "", password: str = ""):
+                 username: str = "", password: str = "", ca: str = ""):
         import paho.mqtt.client as mqtt   # optional dependency
         self.hub = hub
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"thea-hub-{hub.home.id}")
         if username:
             self.client.username_pw_set(username, password)
+        if ca:
+            self.client.tls_set(ca_certs=ca)          # broker cert must chain to the home CA
         self.client.on_connect = self._on_connect
         self.client.on_message = self._on_message
         self.client.connect(host, port, keepalive=30)
@@ -75,8 +91,12 @@ class MQTTBridge:
 
     def _on_connect(self, client, userdata, flags, reason, props=None):
         client.subscribe(f"thea/{self.hub.home.id}/+/+")
-        for topic, payload in ha_discovery(self.hub.home):
-            client.publish(topic, payload, retain=True)
+        client.subscribe(f"thea/{self.hub.home.id}/+/status")
+        client.publish(f"thea/{self.hub.home.id}/config/tags",
+                       json.dumps(tag_allowlist(self.hub.home)), retain=True, qos=1)
+        if self.hub.home.privacy.get("home_assistant", True):
+            for topic, payload in ha_discovery(self.hub.home):
+                client.publish(topic, payload, retain=True)
         logger.info("mqtt connected")
 
     def _on_message(self, client, userdata, msg):

@@ -3,7 +3,9 @@ python -m thea run    --home home.json [--mqtt localhost] [--ntfy http://hub:808
 python -m thea sim    a simulated day, no hardware needed
 python -m thea scan   list devices on this Wi-Fi network (run only on your own network)
 python -m thea token  <person>   issue an API token for a household member
-python -m thea mcp    --hub http://thea.local:8420 --token <token>
+python -m thea mcp    --hub https://thea.local:8420 --token <token> [--ca data/tls/ca.pem]
+python -m thea certs  [--host thea.local]    make the home's own TLS certificates (no internet)
+python -m thea node-secret <room>            MQTT password + setup code for one room node
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ def main() -> None:
     run.add_argument("--ntfy", default="")
     run.add_argument("--port", type=int, default=8420)
     run.add_argument("--no-wifi-scan", action="store_true")
+    run.add_argument("--tls-dir", default="data/tls", help="certs from `thea certs`")
     sub.add_parser("sim")
     sub.add_parser("scan")
     tok = sub.add_parser("token")
@@ -33,6 +36,13 @@ def main() -> None:
     mcp = sub.add_parser("mcp")
     mcp.add_argument("--hub", required=True)
     mcp.add_argument("--token", required=True)
+    mcp.add_argument("--ca", default="", help="the home CA, to trust the hub's certificate")
+    certs = sub.add_parser("certs")
+    certs.add_argument("--host", default="thea.local")
+    certs.add_argument("--dir", default="data/tls")
+    ns = sub.add_parser("node-secret")
+    ns.add_argument("room")
+    ns.add_argument("--home", default="home.json")
     a = ap.parse_args()
 
     if a.cmd == "sim":
@@ -50,7 +60,17 @@ def main() -> None:
         print(Tokens("data/tokens.json").issue(a.person))
     elif a.cmd == "mcp":
         from .mcp_server import run as run_mcp
-        run_mcp(a.hub, a.token)
+        run_mcp(a.hub, a.token, a.ca)
+    elif a.cmd == "certs":
+        from .security import make_certs
+        for f in make_certs(Path(a.dir), a.host):
+            print("wrote", f)
+    elif a.cmd == "node-secret":
+        from .model import Home
+        from .security import node_secret
+        if a.room not in Home.load(a.home).rooms:
+            raise SystemExit(f"no room '{a.room}' in {a.home}")
+        print(node_secret(a.room))
     else:
         _run(a)
 
@@ -65,16 +85,31 @@ def _run(a) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     home = Home.load(a.home)
     s = home.safety
-    hub = Hub(home, Store(a.db), Notifier(home, a.ntfy, s["escalate_every_s"], s["escalate_max"]))
+    hub = Hub(home, Store(a.db), Notifier(home, a.ntfy, s["escalate_every_s"], s["escalate_max"],
+                                          allow_internet=home.privacy["internet"]))
+    tls = Path(a.tls_dir)
+    has_tls = (tls / "hub.pem").exists() and (tls / "hub.key").exists()
+    if not has_tls:
+        logging.warning("no TLS certificates in %s: run `python -m thea certs` (traffic on the "
+                        "home network is unencrypted until then)", tls)
     lock = threading.Lock()
     bridge = None
     try:
         from .mqtt_bridge import MQTTBridge
-        bridge = MQTTBridge(hub, a.mqtt)
+        import os
+        bridge = MQTTBridge(hub, a.mqtt, port=8883 if has_tls else 1883,
+                            username=os.environ.get("THEA_MQTT_USER", "hub"),
+                            password=os.environ.get("THEA_MQTT_PASS", ""),
+                            ca=str(tls / "ca.pem") if has_tls else "")
         bridge.loop_start()
     except ImportError:
         logging.warning("paho-mqtt not installed: no room nodes (pip install paho-mqtt)")
-    serve(hub, Tokens(Path(a.db).parent / "tokens.json"), port=a.port, lock=lock)
+    serve(hub, Tokens(Path(a.db).parent / "tokens.json"), port=a.port, lock=lock,
+          certfile=str(tls / "hub.pem") if has_tls else "",
+          keyfile=str(tls / "hub.key") if has_tls else "")
+    weather = home.privacy["weather"] == "open-meteo" and home.privacy["internet"]
+    if home.privacy["weather"] == "open-meteo" and not weather:
+        logging.warning("weather is set to open-meteo but privacy.internet is off: not fetching")
     logging.info("THEA hub running for %s; status page on port %d", home.name, a.port)
     last_scan = last_weather = 0.0
     while True:
@@ -83,12 +118,16 @@ def _run(a) -> None:
             last_scan = now
             try:
                 from .netscan import scan
+                known = {m.lower() for p in home.people.values() if p.tracking_consent
+                         for m in p.devices}
                 for mac in scan():
+                    if mac not in known:
+                        continue          # guests' and neighbours' devices are never recorded
                     with lock:
                         hub.feed(Reading("wifi_seen", value={"mac": mac}))
             except Exception as exc:
                 logging.warning("wifi scan failed: %s", exc)
-        if now - last_weather >= 900:
+        if weather and now - last_weather >= 900:
             last_weather = now
             try:
                 from .weather import fetch

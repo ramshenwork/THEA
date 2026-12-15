@@ -26,13 +26,17 @@ class Hub:
         self.store = store or Store()
         s = home.safety
         self.notifier = notifier or Notifier(home, escalate_every_s=s["escalate_every_s"],
-                                             escalate_max=s["escalate_max"])
+                                             escalate_max=s["escalate_max"],
+                                             allow_internet=home.privacy["internet"])
         self.clock = clock
         self.tz = ZoneInfo(home.timezone)
         self._publish = publish            # called with each Command (MQTT bridge)
         self.devices: dict[str, dict] = {} # last state THEA asked each device for
         self.outbox: list[tuple[float, Command]] = []
         self.last_seen: dict[tuple[str, str], float] = {}   # (room, kind) -> ts
+        self.rejected: dict[str, int] = {}                   # node/room -> bad readings dropped
+        self.node_status: dict[str, str] = {}                # room -> online / offline (MQTT will)
+        self._pruned_day = -1
         self.now = clock()
 
         from .modules import (ClimateModule, EnergyModule, LearningModule, LightsModule,
@@ -50,7 +54,17 @@ class Hub:
 
     # -- input -------------------------------------------------------------------
     def feed(self, r: Reading) -> None:
-        if not r.ts:
+        from .validate import clean
+        checked = clean(r)
+        if checked is None:
+            self.rejected[r.node or r.room or "?"] = self.rejected.get(r.node or r.room or "?", 0) + 1
+            logger.debug("dropped bad reading %s/%s", r.room, r.kind)
+            return
+        r = checked
+        if r.kind == "status":
+            self.node_status[r.room or r.node] = r.value["value"]
+            return
+        if not r.ts or r.ts > self.clock() + 300:   # missing, or from the future
             r.ts = self.clock()
         self.now = max(self.now, r.ts)
         self.last_seen[(r.room, r.kind)] = r.ts
@@ -69,6 +83,11 @@ class Hub:
             except Exception:
                 logger.exception("%s tick failed", m.name)
         self.notifier.tick(now)
+        day = int(now // 86400)
+        if day != self._pruned_day:
+            self._pruned_day = day
+            keep = float(self.home.privacy["retention_days"]) * 86400
+            self.store.prune(now - keep)
 
     # -- output ------------------------------------------------------------------
     def send(self, cmd: Command, now: float | None = None) -> bool:
@@ -107,6 +126,8 @@ class Hub:
 
     def status(self) -> dict:
         return {"home": self.home.name, "at": self.local().isoformat(timespec="minutes"),
+                "rejected_readings": dict(self.rejected),
+                "nodes": dict(self.node_status),
                 **{m.name: m.status() for m in self.modules},
                 "active_alerts": [{"key": k, "title": v.alert.title, "level": v.alert.level,
                                    "acked": v.acked}

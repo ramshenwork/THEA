@@ -9,6 +9,10 @@ python -m thea sim      # a whole simulated day, no hardware needed
 python -m pytest        # tests (29)
 ```
 
+## Local-only and private
+
+Offline by default: no cloud calls, TLS with the home's own certificates, per-node logins, strangers' devices dropped on the node, 90-day retention. See [SECURITY.md](SECURITY.md).
+
 ## What it does
 
 | Area | Capabilities |
