@@ -53,6 +53,8 @@ for 30 minutes.
 - Raw events are deleted after `retention_days` (default 90). Learned averages
   (comfort, usual routine) are kept.
 - `POST /api/forget` deletes everything THEA learned about the person asking.
+- A lost phone: `python -m thea token <person> --revoke` cancels that person's
+  tokens immediately, on the running hub, with no restart.
 - Each person sees only their own presence; others appear as a count.
 - Secrets on disk (`data/tls/*.key`, `data/tokens.json`) are readable only by
   the hub's user, and are git-ignored. API tokens are stored as hashes only.

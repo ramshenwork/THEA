@@ -76,9 +76,13 @@ def ha_discovery(home) -> list[tuple[str, str]]:
 
 class MQTTBridge:
     def __init__(self, hub, host: str = "localhost", port: int = 1883,
-                 username: str = "", password: str = "", ca: str = ""):
+                 username: str = "", password: str = "", ca: str = "", lock=None):
         import paho.mqtt.client as mqtt   # optional dependency
+        import threading
         self.hub = hub
+        # Messages arrive on paho's thread; the hub is also driven by the main loop and
+        # the API. One lock, or a reading lands mid-tick and corrupts state.
+        self.lock = lock or threading.Lock()
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"thea-hub-{hub.home.id}")
         if username:
             self.client.username_pw_set(username, password)
@@ -104,7 +108,11 @@ class MQTTBridge:
     def _on_message(self, client, userdata, msg):
         r = topic_to_reading(self.hub.home.id, msg.topic, msg.payload)
         if r:
-            self.hub.feed(r)
+            try:
+                with self.lock:
+                    self.hub.feed(r)
+            except Exception:
+                logger.exception("reading on %s failed", msg.topic)
 
     def publish(self, cmd: Command) -> None:
         topic, payload = command_topic(self.hub.home.id, cmd)

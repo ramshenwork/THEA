@@ -6,7 +6,7 @@ THEA is a product for many homes. It is not tied to any personal assistant.
 
 ```bash
 python -m thea sim      # a whole simulated day, no hardware needed
-python -m pytest        # tests (72)
+python -m pytest        # tests (86)
 ```
 
 ## Local-only and private
@@ -53,8 +53,19 @@ home.example.json      rooms, people, devices, tariff, bath times
 cp home.example.json home.json            # edit rooms, people, devices
 pip install paho-mqtt                     # plus a Mosquitto broker on the hub
 python -m thea token sushen               # one token per person, shown once
+python -m thea token sushen --revoke      # lost phone: cancels that person's tokens at once
 python -m thea run --home home.json --ntfy http://<hub>:8080
 ```
+
+To run it as a service that starts at boot and restarts itself, use
+`deploy/thea.service` (instructions inside).
+
+**Give the Pi a real-time clock.** With no internet the Pi can't fetch the time,
+and after every power cut it wakes with a stale clock, so bath heating, night
+mode and the bill run at the wrong hours. A DS3231 RTC module (about ₹150) fixes
+that; so does a router that serves time (NTP) on the home network. THEA alerts
+if the date is clearly wrong, and when the clock jumps it moves its own timers
+along so nothing misfires.
 
 Phone alerts use [ntfy](https://ntfy.sh): run it on the hub and subscribe to your topic in the ntfy app. Each phone must keep a **fixed** private Wi-Fi address for the home network.
 
@@ -115,4 +126,7 @@ still need trying on the actual boards.
 - The heat model in the simulator is crude, so the "less AC energy" figure is illustrative, not a measured saving.
 - The plain ESP32 builds use about 90% of their update slot (Bluetooth setup is large). Fine for now; a bigger feature later may need an ESP32 with 8 MB flash.
 - Lights have no firmware yet (version 2).
+- During a confirmed gas leak THEA switches nothing at all, including switching
+  things off: a relay contact sparks. Things it needed to switch off go out once
+  the gas has cleared.
 - Gas, smoke and CO2 sensors need calibration and placement care. THEA complements a certified detector; it doesn't replace one.

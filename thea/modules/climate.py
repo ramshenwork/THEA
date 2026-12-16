@@ -50,6 +50,7 @@ def slot_of(hour: int) -> str:
 
 class ClimateModule(Module):
     name = "climate"
+    TIMES = ("windows_open", "last_start", "ac_on_since")
 
     def __init__(self, hub):
         super().__init__(hub)

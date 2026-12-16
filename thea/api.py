@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,19 +36,54 @@ def token_hash(token: str) -> str:
 
 
 class Tokens:
+    """Per-person API tokens; only hashes are stored. The file is re-read when it
+    changes, so `thea token` and `thea token --revoke` take effect on a running hub."""
+
     def __init__(self, path: str | Path):
         self.path = Path(path)
-        self.map: dict[str, str] = json.loads(self.path.read_text()) if self.path.exists() else {}
+        self.map: dict[str, str] = {}
+        self._mtime = None
+        self._reload()
+
+    def _reload(self) -> None:
+        try:
+            m = self.path.stat().st_mtime_ns
+        except FileNotFoundError:
+            self.map, self._mtime = {}, None
+            return
+        if m != self._mtime:
+            try:
+                self.map = json.loads(self.path.read_text())
+                self._mtime = m
+            except (json.JSONDecodeError, OSError):
+                pass                     # mid-write: keep the old map, try again next time
+
+    def _save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # never world-readable
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(self.map, indent=1))
+        os.replace(tmp, self.path)
 
     def issue(self, person: str) -> str:
+        self._reload()
         token = secrets.token_urlsafe(24)
         self.map[token_hash(token)] = person
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self.map, indent=1))
-        self.path.chmod(0o600)
+        self._save()
         return token
 
+    def revoke(self, person: str) -> int:
+        """Cancel every token of this person (a lost phone). Returns how many."""
+        self._reload()
+        gone = [h for h, p in self.map.items() if p == person]
+        for h in gone:
+            del self.map[h]
+        self._save()
+        return len(gone)
+
     def person(self, token: str) -> str | None:
+        self._reload()
         return self.map.get(token_hash(token)) if token else None
 
 
@@ -111,9 +147,10 @@ def make_handler(hub, tokens: Tokens, lock: threading.Lock):
         def _body(self) -> dict:
             n = min(int(self.headers.get("Content-Length", 0) or 0), 10_000)
             try:
-                return json.loads(self.rfile.read(n) or b"{}")
-            except json.JSONDecodeError:
+                body = json.loads(self.rfile.read(n) or b"{}")
+            except (json.JSONDecodeError, UnicodeDecodeError):
                 return {}
+            return body if isinstance(body, dict) else {}
 
         def do_GET(self):
             if self.path == "/health":

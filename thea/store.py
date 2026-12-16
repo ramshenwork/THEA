@@ -21,8 +21,13 @@ class Store:
     def __init__(self, path: str | Path = ":memory:"):
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self._db = sqlite3.connect(str(path), check_same_thread=False)
+        self._db = sqlite3.connect(str(path), check_same_thread=False, timeout=10)
         self._lock = threading.Lock()
+        if path != ":memory:":
+            # WAL survives a power cut mid-write and syncs far less often, which an SD
+            # card needs when meters write every few seconds.
+            self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.execute("PRAGMA synchronous=NORMAL")
         self._db.executescript(SCHEMA)
 
     def log(self, ts: float, kind: str, room: str = "", person: str = "", **data) -> None:
@@ -66,7 +71,10 @@ class Store:
         """Right to be forgotten: drop a person's events and learned data."""
         with self._lock:
             n = self._db.execute("DELETE FROM events WHERE person = ?", (person,)).rowcount
-            n += self._db.execute("DELETE FROM kv WHERE key LIKE ?", (f"%:{person}:%",)).rowcount
-            n += self._db.execute("DELETE FROM kv WHERE key LIKE ?", (f"%:{person}",)).rowcount
+            p = person.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            n += self._db.execute("DELETE FROM kv WHERE key LIKE ? ESCAPE '\\'",
+                                  (f"%:{p}:%",)).rowcount
+            n += self._db.execute("DELETE FROM kv WHERE key LIKE ? ESCAPE '\\'",
+                                  (f"%:{p}",)).rowcount
             self._db.commit()
         return n

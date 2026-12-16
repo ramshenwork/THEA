@@ -42,6 +42,7 @@ def _days(spec: str) -> set[int]:
 
 class WaterModule(Module):
     name = "water"
+    TIMES = ("motor_on_at", "lockout_until", "geyser_until")
 
     def __init__(self, hub):
         super().__init__(hub)
@@ -89,6 +90,8 @@ class WaterModule(Module):
         on = self.motor_on_at is not None
         if on and lvl >= cfg["high_pct"]:
             self._motor_off(now, "tank full")
+            for key in ("dry_run", "motor_long"):       # it worked: next trouble alerts again
+                self.hub.notifier.active.pop(key, None)
         elif (not on and lvl <= cfg["low_pct"] and now >= self.lockout_until
               and not self.leaks and not self.hub.energy.mains_cut_at):
             self.motor_on_at, self.motor_start_level = now, lvl
@@ -149,8 +152,9 @@ class WaterModule(Module):
     def _motor_off(self, now: float, reason: str) -> None:
         if self.motor_on_at is None and not self.hub.is_on(self.motor):
             return
-        self.motor_on_at = None
         self.hub.send(Command(self.motor, "off", reason=reason), now)
+        if not self.hub.is_on(self.motor):              # held (gas leak)? keep trying
+            self.motor_on_at = None
 
     def tick(self, now: float) -> None:
         cfg = self.cfg
@@ -195,16 +199,21 @@ class WaterModule(Module):
             return
         if self.geyser_until is not None:
             if now >= self.geyser_until:
-                self.geyser_until = None
                 self.hub.send(Command(geyser, "off", reason="bath time over"), now)
+                if not self.hub.is_on(geyser):      # held (gas leak)? keep trying
+                    self.geyser_until = None
             return
-        d = self.hub.local(now)
+        # Look ahead by the heating lead time, so a 00:10 bath heats from 23:50 the day before.
+        d = self.hub.local(now + self.cfg["bath_lead_min"] * 60)
         minute = d.hour * 60 + d.minute
         for bath in self.home.baths:
             if d.weekday() not in _days(bath.get("days", "daily")):
                 continue
-            hh, mm = (int(x) for x in bath["time"].split(":"))
-            start = hh * 60 + mm - self.cfg["bath_lead_min"]
+            try:
+                hh, mm = (int(x) for x in str(bath["time"]).split(":"))
+            except (KeyError, ValueError):
+                continue
+            start = hh * 60 + mm
             if start <= minute < start + 2 and self.hub.presence.is_home(bath["person"]) is not False:
                 if self.hub.energy.mains_cut_at:
                     return

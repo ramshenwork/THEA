@@ -107,7 +107,7 @@ class Home:
             water={**WATER_DEFAULTS, **d.get("water", {})},
             lights={**LIGHT_DEFAULTS, **d.get("lights", {})},
             security={**SECURITY_DEFAULTS, **d.get("security", {})},
-            safety={**SAFETY_DEFAULTS, **d.get("safety", {})},
+            safety=_merge(SAFETY_DEFAULTS, d.get("safety", {})),
             tariff=d.get("tariff", TARIFF_EXAMPLE),
             appliances=d.get("appliances", {}),
             baths=d.get("baths", []),
@@ -120,6 +120,15 @@ class Home:
             if contact in r.windows:
                 return r.id
         return None
+
+
+def _merge(defaults: dict, given: dict) -> dict:
+    """Defaults overlaid with home.json, one level deep: {"gas": {"warn": 800}} changes
+    the gas threshold and keeps its confirm/clear times."""
+    out = {k: dict(v) if isinstance(v, dict) else v for k, v in defaults.items()}
+    for k, v in (given or {}).items():
+        out[k] = {**out[k], **v} if isinstance(out.get(k), dict) and isinstance(v, dict) else v
+    return out
 
 
 # Offline by default: nothing leaves the home network unless the household turns it on.

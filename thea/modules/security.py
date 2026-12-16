@@ -18,6 +18,7 @@ from .base import Module
 
 class SecurityModule(Module):
     name = "security"
+    TIMES = ("moving_since", "last_alert")
 
     def __init__(self, hub):
         super().__init__(hub)

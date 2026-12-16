@@ -1,0 +1,23 @@
+# THEA hub as a service: starts at boot after the broker, restarts if it ever stops.
+# Copy to /etc/systemd/system/thea.service, then:
+#   sudo systemctl daemon-reload && sudo systemctl enable --now thea
+# Put THEA_MQTT_PASS=<the hub's broker password> in /home/pi/THEA/data/hub.env (chmod 600).
+[Unit]
+Description=THEA home hub
+After=network-online.target mosquitto.service time-sync.target
+Wants=network-online.target mosquitto.service
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/THEA
+EnvironmentFile=-/home/pi/THEA/data/hub.env
+ExecStart=/home/pi/THEA/.venv/bin/python -m thea run --home home.json
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/home/pi/THEA/data
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

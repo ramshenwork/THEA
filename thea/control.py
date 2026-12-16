@@ -49,10 +49,6 @@ def _may_use(hub, person: str, room_id: str) -> bool:
     return not (room.kind == "bedroom" and room.owner and room.owner != person)
 
 
-def _gas_leak(hub) -> bool:
-    return any(kind == "gas" for kind, _ in hub.safety.active)
-
-
 def devices(hub, person: str) -> list[dict]:
     """Everything this person may switch, with what THEA last asked for and what the
     node last reported (relays only: the AC is infrared, so there's no feedback)."""
@@ -95,7 +91,7 @@ def control(hub, person: str, device: str, action: str, params: dict | None = No
         return {"ok": False, "message": "That's someone else's bedroom; only they can change it."}
     if action not in ACTIONS[kind]:
         return {"ok": False, "message": f"{kind} accepts: {', '.join(ACTIONS[kind])}."}
-    if _gas_leak(hub):
+    if hub.gas_leak():
         return {"ok": False, "message": "A gas leak is active: THEA won't switch anything "
                                         "(a spark could ignite it). Ventilate and close the "
                                         "cylinder valve first."}

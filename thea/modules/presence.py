@@ -15,6 +15,7 @@ Who is home, which rooms have people in them, and (when sure) who is where.
 
 from __future__ import annotations
 
+from ..netscan import norm_mac
 from .base import Module
 
 HOLD_S = 60             # radar: still occupied this long after the last detection
@@ -26,6 +27,8 @@ TAG_MIN_RSSI = -80
 
 class PresenceModule(Module):
     name = "presence"
+    TIMES = ("room_seen", "changed_at", "wifi_seen", "left_at", "arrived_at", "approaching_at",
+             "home_changed", "tag_seen", "door_closed_at")
 
     def __init__(self, hub):
         super().__init__(hub)
@@ -33,7 +36,7 @@ class PresenceModule(Module):
         self.room_targets: dict[str, int] = {}
         self.occupied: dict[str, bool] = {r: False for r in self.home.rooms}
         self.changed_at: dict[str, float] = {}
-        self.mac_owner = {m.lower(): p.id for p in self.home.people.values()
+        self.mac_owner = {norm_mac(m): p.id for p in self.home.people.values()
                           for m in p.devices if p.tracking_consent}
         self.tag_owner = {t.lower(): p.id for p in self.home.people.values()
                           for t in p.tags if p.tracking_consent}
@@ -55,7 +58,7 @@ class PresenceModule(Module):
                 self._set_room(r.room, True, r.ts)
             self.room_targets[r.room] = int(v.get("targets", 1 if v.get("present") else 0))
         elif r.kind == "wifi_seen":
-            pid = self.mac_owner.get(str(v.get("mac", "")).lower())
+            pid = self.mac_owner.get(norm_mac(str(v.get("mac", ""))))
             if pid:
                 self.wifi_seen[pid] = r.ts
                 self._set_home(pid, True, r.ts)

@@ -31,6 +31,7 @@ TITLES = {"gas": "Gas leak suspected", "smoke": "Smoke detected", "co2": "CO2 is
 
 class SafetyModule(Module):
     name = "safety"
+    TIMES = ("over_since", "under_since", "started")
 
     def __init__(self, hub):
         super().__init__(hub)
@@ -39,7 +40,11 @@ class SafetyModule(Module):
         self.under_since: dict[tuple[str, str], float] = {}
         self.active: set[tuple[str, str]] = set()
         self.value: dict[tuple[str, str], float] = {}
-        self.sensors: set[tuple[str, str]] = set()
+        # Remembered across hub restarts: a kitchen node that died while the hub was
+        # down must still be reported, not silently forgotten.
+        self.sensors: set[tuple[str, str]] = {tuple(k) for k in hub.store.get("safety_sensors", [])
+                                              if isinstance(k, list) and len(k) == 2}
+        self.started = hub.clock()
 
     @staticmethod
     def _level(kind: str, v: dict) -> float:
@@ -54,7 +59,9 @@ class SafetyModule(Module):
         cfg = self.cfg[r.kind]
         level = self._level(r.kind, r.value)
         self.value[key] = level
-        self.sensors.add(key)
+        if key not in self.sensors:
+            self.sensors.add(key)
+            self.hub.store.put("safety_sensors", sorted(list(k) for k in self.sensors))
         if level >= cfg["warn"]:
             self.over_since.setdefault(key, r.ts)
             self.under_since.pop(key, None)
@@ -67,7 +74,7 @@ class SafetyModule(Module):
     def tick(self, now: float) -> None:
         for key in list(self.sensors):
             self._evaluate(key, now)
-            last = self.hub.last_seen.get((key[1], key[0]), now)
+            last = self.hub.last_seen.get((key[1], key[0]), self.started)
             if now - last > self.cfg["offline_min"] * 60:
                 room = self.home.rooms.get(key[1])
                 self.hub.alert(Alert(key=f"offline:{key[0]}:{key[1]}", level="warn",

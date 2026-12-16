@@ -43,6 +43,7 @@ def battery_soc(volts: float, cells_12v: int = 1) -> float:
 
 class EnergyModule(Module):
     name = "energy"
+    TIMES = ("last_ts", "on_since", "mains_cut_at")
 
     def __init__(self, hub):
         super().__init__(hub)
@@ -142,6 +143,10 @@ class EnergyModule(Module):
 
     def backup_hours(self) -> float | None:
         soc, load = self.soc(), float(self.inverter.get("load_w", 0))
+        if load <= 0:                      # no load from the inverter: the main meter's
+            main = self._main()            # reading, if it's fresh (it's on the inverter side)
+            if main and self.hub.now - self.last_ts.get(main, -1e9) <= 120:
+                load = self.watts.get(main, 0.0)
         wh = float(self.inverter.get("battery_wh", 0))
         if soc is None or load <= 0 or wh <= 0:
             return None

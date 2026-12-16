@@ -4,6 +4,10 @@ Alerts go to phones, never to a siren in the home.
 * Dedupe: the same alert key is not re-sent while it is still active.
 * Escalation: urgent alerts (gas, smoke, leak) repeat until someone acknowledges.
 * Channels: ntfy (self-hosted push to the ntfy phone app), a webhook, or the console.
+* Delivery runs on its own thread, so a slow or dead ntfy server never holds up
+  the hub (gas checks, the motor), and a failed send is retried for 15 minutes.
+* A one-off alert that nothing clears (a dry run, rain, low battery) re-arms
+  after `rearm_s`, so the next time it happens it alerts again.
 """
 
 from __future__ import annotations
@@ -11,7 +15,10 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
+import queue
 import socket
+import threading
+import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
@@ -39,16 +46,26 @@ class _Active:
 
 
 class Notifier:
+    RETRY_FOR_S = 15 * 60
+
     def __init__(self, home, ntfy_url: str = "", escalate_every_s: float = 120,
-                 escalate_max: int = 5, send=None, allow_internet: bool = False):
+                 escalate_max: int = 5, send=None, allow_internet: bool = False,
+                 rearm_s: float = 6 * 3600):
         self.home = home
         self.allow_internet = allow_internet
         self.ntfy_url = ntfy_url.rstrip("/")
         self.escalate_every_s = escalate_every_s
         self.escalate_max = escalate_max
+        self.rearm_s = rearm_s
         self.active: dict[str, _Active] = {}
         self.sent: list[Sent] = []          # history, newest last (for tests and the dashboard)
+        self.failed = 0                     # deliveries given up on (shown in status)
+        # An injected `send` (tests, simulator) is called inline; real delivery is queued.
         self._send = send or self._deliver
+        self._queue: queue.Queue | None = None
+        if send is None:
+            self._queue = queue.Queue(maxsize=1000)
+            threading.Thread(target=self._worker, daemon=True, name="thea-notify").start()
 
     # -- public ---------------------------------------------------------------
     def alert(self, a: Alert, now: float) -> bool:
@@ -73,8 +90,17 @@ class Notifier:
         cur.acked = True
         return True
 
+    def shift(self, delta: float) -> None:
+        """The hub's clock jumped by `delta` s: move timers with it, so reminders keep coming."""
+        for cur in self.active.values():
+            cur.first_ts += delta
+            cur.last_ts += delta
+
     def tick(self, now: float) -> None:
-        for cur in list(self.active.values()):
+        for key, cur in list(self.active.items()):
+            if not cur.alert.escalate and now - cur.first_ts >= self.rearm_s:
+                del self.active[key]        # nothing cleared it: let it alert again next time
+                continue
             a = cur.alert
             if (a.escalate and not cur.acked and cur.repeats < self.escalate_max
                     and now - cur.last_ts >= self.escalate_every_s):
@@ -91,10 +117,43 @@ class Notifier:
         for pid in to:
             person = self.home.people.get(pid)
             for channel in (person.notify if person else []) or ["console"]:
+                if self._queue is not None:
+                    try:
+                        self._queue.put_nowait((pid, channel, a, repeat, time.monotonic()))
+                    except queue.Full:
+                        self.failed += 1
+                        logger.error("alert queue full: dropped %s for %s", a.key, pid)
+                    continue
                 try:
                     self._send(channel, a, repeat)
                 except Exception as exc:  # one dead channel must not stop the rest
                     logger.warning("notify %s via %s failed: %s", pid, channel, exc)
+
+    def _worker(self) -> None:
+        retry: list[tuple[float, tuple, int]] = []      # (when, item, attempt)
+        while True:
+            now = time.monotonic()
+            due = [x for x in retry if x[0] <= now]
+            retry = [x for x in retry if x[0] > now]
+            try:
+                item = self._queue.get(timeout=1)
+                due.append((now, item, 0))
+            except queue.Empty:
+                pass
+            for _, item, attempt in due:
+                pid, channel, a, repeat, queued = item
+                try:
+                    self._send(channel, a, repeat)
+                except Exception as exc:
+                    if time.monotonic() - queued < self.RETRY_FOR_S:
+                        wait = min(60, 5 * 2 ** attempt)
+                        retry.append((time.monotonic() + wait, item, attempt + 1))
+                        logger.warning("notify %s via %s failed (%s); retrying in %ds",
+                                       pid, channel, exc, wait)
+                    else:
+                        self.failed += 1
+                        logger.error("gave up sending %s to %s via %s: %s", a.key, pid,
+                                     channel, exc)
 
     def _deliver(self, channel: str, a: Alert, repeat: int) -> None:
         title = a.title + (f" (reminder {repeat})" if repeat else "")
@@ -106,10 +165,12 @@ class Notifier:
             return
         if channel.startswith("ntfy:") and self.ntfy_url:
             topic = channel.split(":", 1)[1]
-            prio = {"urgent": "5", "warn": "4"}.get(a.level, "3")
-            req = urllib.request.Request(f"{self.ntfy_url}/{topic}", data=a.message.encode(),
-                                         headers={"Title": title, "Priority": prio,
-                                                  "Tags": a.level})
+            prio = {"urgent": 5, "warn": 4}.get(a.level, 3)
+            # JSON publish: titles with °C, ₹ or names in Telugu/Hindi can't go in HTTP headers
+            body = json.dumps({"topic": topic, "title": title, "message": a.message,
+                               "priority": prio, "tags": [a.level]}).encode()
+            req = urllib.request.Request(self.ntfy_url, data=body,
+                                         headers={"Content-Type": "application/json"})
             urllib.request.urlopen(req, timeout=5).close()
         elif channel.startswith("webhook:"):
             url = channel.split(":", 1)[1]
