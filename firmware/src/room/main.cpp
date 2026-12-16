@@ -43,8 +43,18 @@ PMS::DATA pmsData;
 bool haveSht = false, haveLux = false, haveRadar = false, haveScd = false;
 bool lastPresent = false, lastWindowOpen = false, windowSent = false;
 uint32_t lastPresenceTx = 0, lastClimateTx = 0, lastBleScan = 0, lastAirTx = 0;
-uint32_t lastSeenPresent = 0, wifiUpSince = 0;
-bool acOnLocal = false, offlineOffDone = false;
+uint32_t lastSeenPresent = 0, wifiUpSince = 0, lastRadarData = 0;
+// After a reboot the AC's real state is unknown, so assume it may be on: if the hub
+// stays unreachable and the room is empty, the node still sends "off" once.
+bool acOnLocal = true, offlineOffDone = false;
+const uint32_t RADAR_SILENT_MS = 5000;     // no frames this long: radar unplugged or dead
+// window reed: debounced, and re-sent every 5 min so a restarted hub learns it
+bool windowRaw = false;
+uint32_t windowRawSince = 0, lastWindowTx = 0;
+// PMS5003: laser on only for a reading every 5 min (it wears out running 24x7)
+const uint32_t PMS_EVERY_MS = 300000, PMS_WARMUP_MS = 30000;
+uint32_t pmsWokeAt = 0;
+bool pmsAwake = false;
 
 const int MAX_TAGS = 16;
 String allowedTags[MAX_TAGS];
@@ -90,8 +100,11 @@ bool isHouseholdTag(String addr) {
 }
 
 void readPresence() {
-  if (!haveRadar) return;
-  radar.read();
+  // Drain everything buffered (a Bluetooth scan or hub reconnect may have blocked us).
+  for (int i = 0; i < 8 && radar.read(); i++) lastRadarData = millis();
+  // A silent radar would otherwise keep reporting its last answer forever. Send
+  // nothing instead: the hub raises "sensor silent" and stops trusting the room.
+  if (!lastRadarData || millis() - lastRadarData > RADAR_SILENT_MS) return;
   bool present = radar.presenceDetected();
   if (present) lastSeenPresent = millis();
   if (present != lastPresent || millis() - lastPresenceTx > 10000) {
@@ -143,25 +156,44 @@ void readAir() {
     }
   }
 #endif
+}
+
+void readDust() {
 #if HAS_PMS5003
-  if (pms.readUntil(pmsData, 2000)) {
+  if (!pmsAwake) {
+    if (pmsWokeAt && millis() - pmsWokeAt < PMS_EVERY_MS) return;
+    pms.wakeUp();
+    pmsAwake = true;
+    pmsWokeAt = millis();
+    return;
+  }
+  if (millis() - pmsWokeAt < PMS_WARMUP_MS) return;   // fan needs ~30 s for a true reading
+  while (Serial2.available()) Serial2.read();          // drop anything stale
+  pms.requestRead();                                   // passive mode: it only answers when asked
+  if (pms.readUntil(pmsData, 1500)) {
     JsonDocument d;
     d["ppm"] = pmsData.PM_AE_UG_2_5;           // µg/m³; the hub calls the one number "ppm"
     thea::publish("pm25", d);
   }
+  pms.sleep();
+  pmsAwake = false;
 #endif
 }
 
 void readWindow() {
   if (strlen(WINDOW_CONTACT) == 0) return;
-  bool open = digitalRead(PIN_WINDOW) == HIGH;  // closed reed pulls to GND
-  if (open == lastWindowOpen && windowSent) return;
+  bool raw = digitalRead(PIN_WINDOW) == HIGH;   // closed reed pulls to GND
+  if (raw != windowRaw) { windowRaw = raw; windowRawSince = millis(); }
+  if (millis() - windowRawSince < 200) return;  // reed contacts bounce
+  bool open = windowRaw;
+  if (open == lastWindowOpen && windowSent && millis() - lastWindowTx < 300000) return;
   JsonDocument d;
   d["id"] = WINDOW_CONTACT;
   d["open"] = open;
   if (thea::publish("contact", d)) {
     lastWindowOpen = open;
     windowSent = true;
+    lastWindowTx = millis();
   }
 }
 
@@ -208,8 +240,9 @@ void setup() {
   haveSht = sht4.begin();
   if (haveSht) sht4.setPrecision(SHT4X_MED_PRECISION);
   haveLux = lightMeter.begin(BH1750::CONTINUOUS_HIGH_RES_MODE);
+  Serial1.setRxBufferSize(2048);                // ~8 s of radar frames survives a blocking call
   Serial1.begin(256000, SERIAL_8N1, PIN_RADAR_RX, PIN_RADAR_TX);
-  haveRadar = radar.begin(Serial1);
+  haveRadar = radar.begin(Serial1);              // only logged: a slow radar still gets read
 #if HAS_SCD40
   scd4x.begin(Wire);
   scd4x.stopPeriodicMeasurement();
@@ -218,7 +251,7 @@ void setup() {
 #if HAS_PMS5003
   Serial2.begin(9600, SERIAL_8N1, PIN_PMS_RX, PIN_PMS_TX);
   pms.passiveMode();
-  pms.wakeUp();
+  pms.sleep();                                  // woken for each reading
 #endif
   pinMode(PIN_WINDOW, INPUT_PULLUP);
   Serial.printf("sensors: radar=%d sht=%d lux=%d scd40=%d\n", haveRadar, haveSht, haveLux, haveScd);
@@ -234,6 +267,7 @@ void loop() {
   if (thea::connected()) {
     readClimate();
     readAir();
+    readDust();
     readWindow();
   }
   scanTags();

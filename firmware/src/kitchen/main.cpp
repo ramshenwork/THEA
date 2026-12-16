@@ -22,27 +22,49 @@ Preferences prefs;
 float r0 = 0;                       // kΩ, from calibration
 bool calibrating = false;
 uint32_t bootMs = 0, lastGasTx = 0, lastSlowTx = 0;
+// Calibration takes one sample a second for 60 s inside loop(), so smoke and leaks
+// keep being watched the whole time.
+int calSamples = 0;
+float calSum = 0;
+uint32_t lastCalSample = 0;
+bool calBad = false;
+// Below this at the ADC the sensor is unplugged or its heater is dead (clean air
+// still gives ~150 mV). Then gas readings stop, and the hub's "sensor silent" alert fires.
+const uint32_t GAS_MIN_MV = 30;
 bool lastSmoke = false, smokeSent = false;
 
-float gasRs() {                     // kΩ, averaged over 16 reads
+uint32_t gasMv() {                 // at the ESP32 pin, averaged over 16 reads
   uint32_t mv = 0;
   for (int i = 0; i < 16; i++) mv += analogReadMilliVolts(PIN_GAS_ADC);
-  float vout = (mv / 16.0f) / 1000.0f * GAS_DIVIDER;   // volts at the module's AO
+  return mv / 16;
+}
+
+float gasRs(uint32_t mv) {         // kΩ
+  float vout = mv / 1000.0f * GAS_DIVIDER;              // volts at the module's AO
   if (vout < 0.05f) vout = 0.05f;
   if (vout > 4.95f) vout = 4.95f;
   return GAS_LOAD_KOHM * (5.0f - vout) / vout;
 }
 
-void calibrate() {
-  Serial.println("gas: calibrating in clean air for 60 s");
-  float sum = 0;
-  for (int i = 0; i < 60; i++) {
-    sum += gasRs();
-    for (int j = 0; j < 10; j++) { thea::loop(); delay(100); }
+void calibrateStep() {
+  if (millis() - lastCalSample < 1000) return;
+  lastCalSample = millis();
+  if (calSamples == 0) Serial.println("gas: calibrating in clean air for 60 s");
+  uint32_t mv = gasMv();
+  if (mv < GAS_MIN_MV) calBad = true;
+  calSum += gasRs(mv);
+  if (++calSamples < 60) return;
+  float cal = (calSum / 60) / 10.0f;   // clean air Rs/R0 ~= 10 for the MQ-6
+  // Sensor missing, or air not clean (R0 far too low would make real leaks read low):
+  // keep the old value and try again on the next boot.
+  if (calBad || cal < 0.5f || cal > 200.0f) {
+    Serial.printf("gas: calibration rejected (R0 %.2f kOhm, sensor ok=%d)\n", cal, !calBad);
+  } else {
+    r0 = cal;
+    prefs.putFloat("r0", r0);
+    Serial.printf("gas: R0 = %.2f kOhm saved\n", r0);
   }
-  r0 = (sum / 60) / 10.0f;          // clean air Rs/R0 ~= 10 for the MQ-6
-  prefs.putFloat("r0", r0);
-  Serial.printf("gas: R0 = %.2f kOhm saved\n", r0);
+  calibrating = false;
 }
 
 bool active(int pin, bool activeLow) { return digitalRead(pin) == (activeLow ? LOW : HIGH); }
@@ -67,10 +89,12 @@ void sendLeaks(bool force) {
 }
 
 void sendGas() {
-  if (millis() - bootMs < GAS_WARMUP_S * 1000UL || r0 <= 0) return;
+  if (millis() - bootMs < GAS_WARMUP_S * 1000UL || r0 <= 0 || calibrating) return;
   if (millis() - lastGasTx < 10000) return;
   lastGasTx = millis();
-  float ratio = gasRs() / r0;
+  uint32_t mv = gasMv();
+  if (mv < GAS_MIN_MV) { Serial.println("gas: sensor not answering"); return; }
+  float ratio = gasRs(mv) / r0;
   float ppm = 1000.0f * powf(ratio, -2.35f);
   if (ppm > 10000) ppm = 10000;
   JsonDocument d;
@@ -93,10 +117,7 @@ void setup() {
 
 void loop() {
   thea::loop();
-  if (calibrating && millis() - bootMs > GAS_WARMUP_S * 1000UL) {
-    calibrate();
-    calibrating = false;
-  }
+  if (calibrating && millis() - bootMs > GAS_WARMUP_S * 1000UL) calibrateStep();
   if (thea::connected()) {
     bool slow = millis() - lastSlowTx > 60000;
     if (slow) lastSlowTx = millis();

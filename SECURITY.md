@@ -31,6 +31,9 @@ for 30 minutes.
   can't fake the kitchen gas sensor, and no node can send commands.
 - Relays (motor, geyser) and the AC have limits **on the node**, so even a
   wrong command or a dead hub can't run them indefinitely.
+- Switching appliances through the API or an assistant's MCP tools needs that
+  person's token, is logged with who asked, and passes the same safety rules as
+  THEA's own automation. Someone else's bedroom can be changed only by its owner.
 - The status page and API use the same TLS certificates and per-person tokens.
 - Wi-Fi passwords are never in the firmware; nodes get them over Bluetooth at
   setup, protected by a per-node setup code.

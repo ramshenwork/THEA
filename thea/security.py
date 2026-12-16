@@ -67,8 +67,8 @@ NODE_TYPES = {
                  "controls": "its room's AC"},
     "kitchen":  {"room": True,  "kinds": ["gas", "smoke", "leak"], "controls": ""},
     "door":     {"room": True,  "kinds": ["contact", "vibration"], "controls": ""},
-    "energy":   {"room": False, "kinds": ["power"], "controls": "the geyser relay"},
-    "water":    {"room": False, "kinds": ["tank"], "controls": "the motor"},
+    "energy":   {"room": False, "kinds": ["power", "relay"], "controls": "the geyser relay"},
+    "water":    {"room": False, "kinds": ["tank", "relay"], "controls": "the motor"},
     "inverter": {"room": False, "kinds": ["inverter"], "controls": ""},
 }
 

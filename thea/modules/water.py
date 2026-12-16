@@ -65,6 +65,8 @@ class WaterModule(Module):
             cutoff = r.ts - 2 * 3600
             self.history = [(t, l) for t, l in self.history if t >= cutoff]
             self._control(r.ts)
+        elif r.kind == "relay":
+            self._relay(r)
         elif r.kind == "leak":
             where = r.room or r.value.get("id", "")
             if r.value.get("wet"):
@@ -91,6 +93,58 @@ class WaterModule(Module):
               and not self.leaks and not self.hub.energy.mains_cut_at):
             self.motor_on_at, self.motor_start_level = now, lvl
             self.hub.send(Command(self.motor, "on", reason=f"tank at {lvl:.0f}%"), now)
+
+    def _relay(self, r) -> None:
+        """The node switched a relay off by itself (its own limits, or a reboot)."""
+        dev, why = r.value["device"], r.value.get("why", "")
+        if r.value["on"]:
+            return
+        if dev == self.motor and self.motor_on_at is not None:
+            self.motor_on_at = None             # not a dry run: the node stopped it
+            if "too long" in why:
+                self.lockout_until = r.ts + self.cfg["lockout_min"] * 60
+                self.hub.alert(Alert(key="motor_long", level="warn", title="Motor ran too long",
+                                     message="The water node stopped it at its own time "
+                                             "limit. Check the tank sensor."), r.ts)
+        if dev == self.cfg.get("geyser"):
+            self.geyser_until = None
+
+    def manual_motor(self, on: bool, now: float, who: str) -> tuple[bool, str]:
+        """A person (or their assistant) switches the motor. Same rules as automation."""
+        if not on:
+            if self.motor_on_at is None and not self.hub.is_on(self.motor):
+                return True, "The motor is already off."
+            self._motor_off(now, who)
+            return True, "Motor off sent."
+        if self.leaks:
+            return False, "A water leak is active; the motor stays off until it's dry."
+        if self.hub.energy.mains_cut_at is not None:
+            return False, "Power cut: the pump can't run on the inverter."
+        if now < self.lockout_until:
+            mins = (self.lockout_until - now) / 60
+            return False, f"The motor is locked out for {mins:.0f} more min (dry run or ran too long)."
+        if self.level is None:
+            return False, "No tank level yet, so THEA won't pump blind."
+        if self.level >= self.cfg["high_pct"]:
+            return False, f"The tank is already {self.level:.0f}% full."
+        if self.motor_on_at is not None:
+            return True, "The motor is already running."
+        self.motor_on_at, self.motor_start_level = now, self.level
+        self.hub.send(Command(self.motor, "on", reason=who), now, manual=True)
+        return True, (f"Motor on sent (tank at {self.level:.0f}%). It stops by itself when full, "
+                      "on a dry run, or at the time limit.")
+
+    def manual_geyser(self, geyser: str, on: bool, minutes: float, now: float,
+                      who: str) -> tuple[bool, str]:
+        if not on:
+            self.geyser_until = None
+            self.hub.send(Command(geyser, "off", reason=who), now, manual=True)
+            return True, "Geyser off sent."
+        if self.hub.energy.mains_cut_at is not None:
+            return False, "Power cut: the geyser would drain the inverter battery."
+        self.geyser_until = now + minutes * 60
+        self.hub.send(Command(geyser, "on", reason=who), now, manual=True)
+        return True, f"Geyser on for {minutes:.0f} min, then THEA switches it off."
 
     def _motor_off(self, now: float, reason: str) -> None:
         if self.motor_on_at is None and not self.hub.is_on(self.motor):

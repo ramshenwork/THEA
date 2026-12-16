@@ -86,12 +86,14 @@ class MQTTBridge:
             self.client.tls_set(ca_certs=ca)          # broker cert must chain to the home CA
         self.client.on_connect = self._on_connect
         self.client.on_message = self._on_message
-        self.client.connect(host, port, keepalive=30)
+        # The broker may start after the hub (boot order) or restart: keep retrying
+        # in the background instead of crashing, and resubscribe on every connect.
+        self.client.reconnect_delay_set(min_delay=1, max_delay=30)
+        self.client.connect_async(host, port, keepalive=30)
         hub._publish = self.publish
 
     def _on_connect(self, client, userdata, flags, reason, props=None):
-        client.subscribe(f"thea/{self.hub.home.id}/+/+")
-        client.subscribe(f"thea/{self.hub.home.id}/+/status")
+        client.subscribe(f"thea/{self.hub.home.id}/+/+")     # readings, and nodes' status
         client.publish(f"thea/{self.hub.home.id}/config/tags",
                        json.dumps(tag_allowlist(self.hub.home)), retain=True, qos=1)
         if self.hub.home.privacy.get("home_assistant", True):

@@ -36,6 +36,8 @@ class Hub:
         self.last_seen: dict[tuple[str, str], float] = {}   # (room, kind) -> ts
         self.rejected: dict[str, int] = {}                   # node/room -> bad readings dropped
         self.node_status: dict[str, str] = {}                # room -> online / offline (MQTT will)
+        self.reported: dict[str, dict] = {}   # device -> what its node says it really did
+        self.holds: dict[str, float] = {}     # device -> until when a person's setting stands
         self._pruned_day = -1
         self.now = clock()
 
@@ -68,6 +70,8 @@ class Hub:
             r.ts = self.clock()
         self.now = max(self.now, r.ts)
         self.last_seen[(r.room, r.kind)] = r.ts
+        if r.kind == "relay":
+            self._relay_report(r)
         for m in self.modules:
             try:
                 m.on_reading(r)
@@ -89,12 +93,33 @@ class Hub:
             keep = float(self.home.privacy["retention_days"]) * 86400
             self.store.prune(now - keep)
 
+    def _relay_report(self, r: Reading) -> None:
+        """A node says what its relay actually did. Its own limits (max run time, hub
+        lost, tank full, a reboot) can switch it off without being asked; believe it,
+        so the next "on" isn't mistaken for a repeat and dropped."""
+        dev, on = r.value["device"], r.value["on"]
+        self.reported[dev] = {"on": on, "why": r.value.get("why", ""), "ts": r.ts}
+        if not on and self.is_on(dev):
+            self.devices[dev] = {"action": "off"}
+            self.store.log(r.ts, "relay_off", device=dev, why=r.value.get("why", ""))
+
     # -- output ------------------------------------------------------------------
-    def send(self, cmd: Command, now: float | None = None) -> bool:
-        """Send only if it changes something. True if sent."""
+    def held(self, device: str, now: float | None = None) -> bool:
+        now = self.now if now is None else now
+        until = self.holds.get(device)
+        if until is not None and now >= until:
+            self.holds.pop(device, None)
+            return False
+        return until is not None
+
+    def send(self, cmd: Command, now: float | None = None, manual: bool = False) -> bool:
+        """Send only if it changes something. True if sent. A person's own request
+        (manual) always goes out; automation leaves a held device alone."""
         now = self.now if now is None else now
         want = {"action": cmd.action, **cmd.params}
-        if self.devices.get(cmd.device) == want:
+        if not manual and self.held(cmd.device, now):
+            return False
+        if not manual and self.devices.get(cmd.device) == want:
             return False
         self.devices[cmd.device] = want
         self.outbox.append((now, cmd))

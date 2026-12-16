@@ -22,7 +22,9 @@ float readCm() {                    // median of 5 pings; -1 if no echo
     delayMicroseconds(20);
     digitalWrite(PIN_SONAR_TRIG, LOW);
     unsigned long us = pulseIn(PIN_SONAR_ECHO, HIGH, 30000);
-    if (us) v[n++] = us / 58.0f;
+    float cm = us / 58.0f;
+    // no echo, or farther than the tank is deep (a stray echo): not a reading
+    if (us && cm <= TANK_EMPTY_CM + 50) v[n++] = cm;
     delay(60);
   }
   if (n < 3) return -1;
@@ -31,11 +33,28 @@ float readCm() {                    // median of 5 pings; -1 if no echo
   return v[n / 2];
 }
 
+bool levelFresh() { return lastGoodLevel && millis() - lastGoodLevel < 120000; }
+
 void onCommand(const char *device, JsonDocument &cmd) {
   if (!motor.handles(device)) return;
   const char *action = cmd["action"] | "";
-  if (strcmp(action, "on") == 0 && level >= MOTOR_STOP_PCT) return;   // already full
+  if (strcmp(action, "on") == 0) {
+    // Never pump blind (no level since boot / sensor quiet) or into a full tank.
+    if (!levelFresh()) { motor.set(false, "refused: no tank level"); motor.report(); return; }
+    if (level >= MOTOR_STOP_PCT) { motor.set(false, "refused: tank full"); motor.report(); return; }
+  }
   motor.command(cmd);
+}
+
+void readLevel() {
+  float cm = readCm();
+  if (cm <= 0) return;
+  float pct = (TANK_EMPTY_CM - cm) * 100.0f / (TANK_EMPTY_CM - TANK_FULL_CM);
+  level = constrain(pct, 0.0f, 100.0f);
+  lastGoodLevel = millis();
+  JsonDocument d;
+  d["level_pct"] = round(level);
+  thea::publish("tank", d);
 }
 
 void setup() {
@@ -44,6 +63,8 @@ void setup() {
   pinMode(PIN_SONAR_ECHO, INPUT);
   motor.begin();
   thea::begin(onCommand);
+  readLevel();                      // know the level before any command can arrive
+  lastTx = millis();
 }
 
 void loop() {
@@ -53,17 +74,9 @@ void loop() {
   uint32_t every = motor.on() ? 5000 : TANK_EVERY_S * 1000UL;
   if (millis() - lastTx >= every) {
     lastTx = millis();
-    float cm = readCm();
-    if (cm > 0) {
-      float pct = (TANK_EMPTY_CM - cm) * 100.0f / (TANK_EMPTY_CM - TANK_FULL_CM);
-      level = constrain(pct, 0.0f, 100.0f);
-      lastGoodLevel = millis();
-      JsonDocument d;
-      d["level_pct"] = round(level);
-      thea::publish("tank", d);
-    }
+    readLevel();
   }
   if (motor.on() && level >= MOTOR_STOP_PCT) motor.set(false, "tank full");
-  if (motor.on() && millis() - lastGoodLevel > 120000) motor.set(false, "level sensor silent");
+  if (motor.on() && !levelFresh()) motor.set(false, "level sensor silent");
   delay(20);
 }

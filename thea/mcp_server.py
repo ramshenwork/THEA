@@ -5,13 +5,19 @@ so it sees exactly what that person may see, nothing more.
 
   python -m thea mcp --hub http://thea.local:8420 --token <token>
 
-Tools: home_status, active_alerts, acknowledge_alert, set_my_comfort.
+Tools: home_status, active_alerts, acknowledge_alert, set_my_comfort,
+       list_devices, control_device.
+
+control_device really switches things: the hub turns the call into an MQTT command
+and the node drives the contactor or the AC's infrared. The hub applies the same
+safety rules as its own automation and answers with what it did or why it refused.
 """
 
 from __future__ import annotations
 
 import json
 import sys
+import urllib.error
 import urllib.request
 
 PROTOCOL = "2024-11-05"
@@ -30,6 +36,24 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"room": {"type": "string"},
                                                       "temp": {"type": "number"}},
                      "required": ["room", "temp"]}},
+    {"name": "list_devices",
+     "description": "Appliances this person may switch (ACs, lights, water motor, geyser), "
+                    "with what THEA last asked for and what the node last reported.",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "control_device",
+     "description": "Switch one appliance for real. AC: action 'set' with setpoint 16-30, or "
+                    "'off'. Light: 'set' with level 1-100, or 'off'. Water motor: 'on' or "
+                    "'off'. Geyser: 'on' with minutes 5-60, or 'off'. THEA refuses anything "
+                    "unsafe (gas leak, water leak, power cut, full tank, someone else's "
+                    "bedroom) and says why.",
+     "inputSchema": {"type": "object",
+                     "properties": {"device": {"type": "string"},
+                                    "action": {"type": "string",
+                                               "enum": ["set", "on", "off"]},
+                                    "setpoint": {"type": "number"},
+                                    "level": {"type": "number"},
+                                    "minutes": {"type": "number"}},
+                     "required": ["device", "action"]}},
 ]
 
 
@@ -44,8 +68,13 @@ class HubClient:
                                      data=json.dumps(body).encode() if body is not None else None,
                                      headers={"Authorization": f"Bearer {self.token}",
                                               "Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=10, context=self.ctx) as r:
-            return json.loads(r.read())
+        try:
+            with urllib.request.urlopen(req, timeout=10, context=self.ctx) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:      # a refusal still carries THEA's reason
+            if e.code == 409:
+                return json.loads(e.read())
+            raise
 
 
 def handle(msg: dict, hub: HubClient) -> dict | None:
@@ -70,11 +99,18 @@ def handle(msg: dict, hub: HubClient) -> dict | None:
             elif name == "set_my_comfort":
                 out = hub.call("POST", "/api/comfort", {"room": args.get("room"),
                                                         "temp": args.get("temp")})
+            elif name == "list_devices":
+                out = hub.call("GET", "/api/devices")
+            elif name == "control_device":
+                body = {k: args[k] for k in ("device", "action", "setpoint", "level", "minutes")
+                        if k in args}
+                out = hub.call("POST", "/api/control", body)
             else:
                 return {"jsonrpc": "2.0", "id": mid,
                         "error": {"code": -32602, "message": f"unknown tool {name}"}}
+            refused = isinstance(out, dict) and out.get("ok") is False
             result = {"content": [{"type": "text", "text": json.dumps(out, default=str)}],
-                      "isError": False}
+                      "isError": refused}
         except Exception as exc:
             result = {"content": [{"type": "text", "text": f"THEA hub error: {exc}"}],
                       "isError": True}

@@ -82,6 +82,7 @@ SCHEMA: dict[str, dict[str, tuple]] = {
                  "soc": (_num(0, 1), False), "cells_12v": (_int(1, 8), False)},
     "setpoint": {"temp": (_num(16, 32), True), "person": (_str(), False)},
     "status": {"value": (_choice("online", "offline"), True)},
+    "relay": {"device": (_str(), True), "on": (_bool, True), "why": (_str(64), False)},
 }
 # pm25 sensors report µg/m³; accept "value" or "ugm3" as aliases for the one number
 ALIASES = {"gas": {"value": "ppm"}, "co2": {"value": "ppm"},

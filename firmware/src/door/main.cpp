@@ -11,6 +11,9 @@ void IRAM_ATTR onVibration() { pulses++; }
 
 bool lastOpen = false, sent = false;
 uint32_t lastContactTx = 0, lastVibCheck = 0;
+bool raw = false, stable = false;
+uint32_t rawSince = 0;
+bool openedWhileAway = false;     // opened (and maybe closed again) while the hub was unreachable
 
 void setup() {
   Serial.begin(115200);
@@ -22,8 +25,25 @@ void setup() {
 
 void loop() {
   thea::loop();
-  if (!thea::connected()) { delay(20); return; }
-  bool open = digitalRead(PIN_DOOR) == HIGH;          // closed reed pulls to GND
+  bool now = digitalRead(PIN_DOOR) == HIGH;           // closed reed pulls to GND
+  if (now != raw) { raw = now; rawSince = millis(); }
+  if (millis() - rawSince >= 100) stable = raw;       // reed contacts bounce
+  if (!thea::connected()) {
+    if (stable) openedWhileAway = true;               // remember it; report on reconnect
+    noInterrupts(); pulses = 0; interrupts();         // don't report old knocks as new force
+    lastVibCheck = millis();
+    delay(20);
+    return;
+  }
+  if (openedWhileAway && !stable) {                   // opened and closed again while offline
+    JsonDocument d;
+    d["id"] = DOOR_CONTACT;
+    d["open"] = true;
+    if (thea::publish("contact", d)) { openedWhileAway = false; lastOpen = true; }
+  } else if (stable) {
+    openedWhileAway = false;
+  }
+  bool open = stable;
   if (open != lastOpen || !sent || millis() - lastContactTx > 60000) {
     JsonDocument d;
     d["id"] = DOOR_CONTACT;

@@ -13,6 +13,8 @@ Only token hashes are stored.
   POST /api/ack      {"key"}       acknowledge an alert (stops reminders)
   POST /api/comfort  {"room","temp"}  "I like it at 24 here": teaches THEA
   POST /api/forget                 delete everything THEA learned about the caller
+  GET  /api/devices                appliances the caller may switch, asked vs reported state
+  POST /api/control  {"device","action",...}  switch one (same safety rules as automation)
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from . import control
 from .model import Reading
 
 
@@ -130,6 +133,8 @@ def make_handler(hub, tokens: Tokens, lock: threading.Lock):
                     return self._json(200, scoped_status(hub, person))
                 if self.path == "/api/alerts":
                     return self._json(200, hub.status()["active_alerts"])
+                if self.path == "/api/devices":
+                    return self._json(200, control.devices(hub, person))
             self._json(404, {"error": "not found"})
 
         def do_POST(self):
@@ -147,6 +152,11 @@ def make_handler(hub, tokens: Tokens, lock: threading.Lock):
                         return self._json(400, {"error": "room and temp (16-32) needed"})
                     hub.feed(Reading("setpoint", room, {"temp": float(temp), "person": person}))
                     return self._json(200, {"ok": True})
+                if self.path == "/api/control":
+                    params = {k: v for k, v in body.items() if k not in ("device", "action")}
+                    out = control.control(hub, person, str(body.get("device", "")),
+                                          str(body.get("action", "")), params)
+                    return self._json(200 if out["ok"] else 409, out)
                 if self.path == "/api/forget":
                     return self._json(200, {"deleted": hub.store.forget_person(person)})
             self._json(404, {"error": "not found"})

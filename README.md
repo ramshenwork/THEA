@@ -6,7 +6,7 @@ THEA is a product for many homes. It is not tied to any personal assistant.
 
 ```bash
 python -m thea sim      # a whole simulated day, no hardware needed
-python -m pytest        # tests (29)
+python -m pytest        # tests (72)
 ```
 
 ## Local-only and private
@@ -25,6 +25,7 @@ Offline by default: no cloud calls, TLS with the home's own certificates, per-no
 | **Lights** | Follow people and daylight. Warmer colour in the evening. Bedrooms never switch on by themselves at night; corridors get a dim path light. Away mode lights one room at a time after dark. |
 | **Security** | Door opened, or knocking, while everyone's out. Radar movement while everyone's out → quiet alert (likely a guest or a dead phone, so no siren). 11pm reminder for anything left open. |
 | **Learning** | Room use per hour of the week, usual arrival times, unusual night-time activity, unusual power use. |
+| **Control** | THEA switches appliances itself: every decision becomes an MQTT command, and the node drives the contactor or sends the AC's infrared code. People and their own AI assistants can switch things too, through the local API or the MCP tools `list_devices` and `control_device`. Those requests pass the same safety rules as the automation (nothing switched during a gas leak; no motor during a leak, a power cut or into a full tank; the geyser always on a timer; someone else's bedroom only by its owner). A manual AC or light setting holds for 2 h (`climate.manual_hold_min`). Relay nodes report what they really did, so the hub never believes a motor is running when it has stopped. |
 | **Platform** | MQTT; Home Assistant discovery; a local status page and API with per-person tokens (only token hashes stored; each person sees only their own presence and preferences); "forget me"; an MCP server so a household member's own AI assistant can read the home; Bluetooth Wi-Fi setup and over-the-air updates on the nodes. |
 
 ## Layout
@@ -36,7 +37,8 @@ thea/notify.py         phone alerts (ntfy / webhook), dedupe, escalation, acknow
 thea/netscan.py        home Wi-Fi presence
 thea/mqtt_bridge.py    nodes <-> hub, Home Assistant discovery
 thea/api.py            local status page + API, per-person tokens
-thea/mcp_server.py     MCP over stdio, backed by the API
+thea/control.py        switching appliances on request, with the safety rules
+thea/mcp_server.py     MCP over stdio, backed by the API (read the home, switch appliances)
 thea/sim.py            simulated day in a Hyderabad flat
 firmware/              one PlatformIO project, six node types (see below)
   lib/thea_node/       shared: Bluetooth Wi-Fi setup, TLS MQTT, updates, watchdog, fail-safe relays
@@ -69,9 +71,20 @@ Phone alerts use [ntfy](https://ntfy.sh): run it on the hub and subscribe to you
 
 Nodes with a relay keep their own hard limits whatever the hub says: the motor
 stops when the tank is full, after 45 min, if the level sensor goes quiet, or if
-the hub is unreachable for 2 min; the geyser stops after its maximum time or if
-the hub is gone for 5 min. The room node turns its AC off if the hub is
-unreachable and the room has been empty for 30 min.
+the hub is unreachable for 2 min, and it won't start without a fresh tank level;
+the geyser stops after its maximum time or if the hub is gone for 5 min. A relay
+that hit its time limit stays locked out for 30 min, never restarts within a
+minute of stopping, and is switched off before any over-the-air update. Every
+relay change is reported to the hub (kind `relay`). The room node turns its AC
+off if the hub is unreachable and the room has been empty for 30 min (also after
+a reboot, when it can't know the AC's state).
+
+Through rough patches: a switched-off hub costs a node a few seconds per retry,
+with retries backing off to once a minute; Wi-Fi that stays down is kicked after
+1 min and the node restarts after 15. A radar, gas sensor or level sensor that
+goes quiet stops reporting rather than repeating its last answer, so the hub
+raises "sensor silent" instead of trusting stale data. A door opened while the hub
+was unreachable is still reported when it comes back.
 
 ### Setting up a node
 
