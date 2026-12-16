@@ -6,7 +6,7 @@ THEA is a product for many homes. It is not tied to any personal assistant.
 
 ```bash
 python -m thea sim      # a whole simulated day, no hardware needed
-python -m pytest        # tests (86)
+python -m pytest        # tests (108)
 ```
 
 ## Local-only and private
@@ -26,6 +26,7 @@ Offline by default: no cloud calls, TLS with the home's own certificates, per-no
 | **Security** | Door opened, or knocking, while everyone's out. Radar movement while everyone's out → quiet alert (likely a guest or a dead phone, so no siren). 11pm reminder for anything left open. |
 | **Learning** | Room use per hour of the week, usual arrival times, unusual night-time activity, unusual power use. |
 | **Control** | THEA switches appliances itself: every decision becomes an MQTT command, and the node drives the contactor or sends the AC's infrared code. People and their own AI assistants can switch things too, through the local API or the MCP tools `list_devices` and `control_device`. Those requests pass the same safety rules as the automation (nothing switched during a gas leak; no motor during a leak, a power cut or into a full tank; the geyser always on a timer; someone else's bedroom only by its owner). A manual AC or light setting holds for 2 h (`climate.manual_hold_min`). Relay nodes report what they really did, so the hub never believes a motor is running when it has stopped. |
+| **Assistant** | THEA's own assistant runs inside the home, never in a cloud: type or say "hall AC off" or "geyser on for 20 minutes" on the status page (`POST /api/ask`). Everyday commands are understood by a plain parser with no model; anything else goes to a small quantized model served locally by llama.cpp or Ollama. The model can only pick a tool; the hub's safety rules decide, and the reply states what was really done. See [docs/local-ai.md](docs/local-ai.md) for models, 8-bit/4-bit quantization (and why FP8 doesn't help on a Pi), pruning, and `tools/bench_llm.py` to measure models on your own hardware. |
 | **Platform** | MQTT; Home Assistant discovery; a local status page and API with per-person tokens (only token hashes stored; each person sees only their own presence and preferences); "forget me"; an MCP server so a household member's own AI assistant can read the home; Bluetooth Wi-Fi setup and over-the-air updates on the nodes. |
 
 ## Layout
@@ -38,6 +39,7 @@ thea/netscan.py        home Wi-Fi presence
 thea/mqtt_bridge.py    nodes <-> hub, Home Assistant discovery
 thea/api.py            local status page + API, per-person tokens
 thea/control.py        switching appliances on request, with the safety rules
+thea/agent.py          THEA's local assistant: command parser + local model, same tools
 thea/mcp_server.py     MCP over stdio, backed by the API (read the home, switch appliances)
 thea/sim.py            simulated day in a Hyderabad flat
 firmware/              one PlatformIO project, six node types (see below)

@@ -88,6 +88,7 @@ class Home:
     baths: list[dict]
     main_door: str = "main_door"
     privacy: dict = field(default_factory=dict)
+    assistant: dict = field(default_factory=dict)    # local language model (docs/local-ai.md)
 
     @classmethod
     def load(cls, path: str | Path) -> "Home":
@@ -113,6 +114,7 @@ class Home:
             baths=d.get("baths", []),
             main_door=d.get("main_door", "main_door"),
             privacy={**PRIVACY_DEFAULTS, **d.get("privacy", {})},
+            assistant=dict(d.get("assistant", {})),
         )
 
     def window_room(self, contact: str) -> str | None:

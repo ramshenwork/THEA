@@ -67,7 +67,9 @@ class Hub:
         from .validate import clean
         checked = clean(r)
         if checked is None:
-            self.rejected[r.node or r.room or "?"] = self.rejected.get(r.node or r.room or "?", 0) + 1
+            from .validate import IDENT
+            who = next((x for x in (r.node, r.room) if isinstance(x, str) and IDENT.match(x)), "?")
+            self.rejected[who] = self.rejected.get(who, 0) + 1
             logger.debug("dropped bad reading %s/%s", r.room, r.kind)
             return
         r = checked

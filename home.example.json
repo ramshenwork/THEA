@@ -48,6 +48,8 @@
     {"person": "nanna", "time": "06:30", "days": "daily"}
   ],
 
+  "assistant": {"llm_url": "", "model": "local"},
+
   "tariff": {
     "name": "EXAMPLE slabs - copy the real rates from your TSSPDCL bill",
     "fixed_per_month": 50.0,

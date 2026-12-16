@@ -3,7 +3,7 @@ python -m thea run    --home home.json [--mqtt localhost] [--ntfy http://hub:808
 python -m thea sim    a simulated day, no hardware needed
 python -m thea scan   list devices on this Wi-Fi network (run only on your own network)
 python -m thea token  <person> [--revoke]   issue (or cancel all) API tokens for a person
-python -m thea mcp    --hub https://thea.local:8420 --token <token> [--ca data/tls/ca.pem]
+python -m thea mcp    --hub https://thea.local:8420 [--ca data/tls/ca.pem]   (token in THEA_TOKEN)
 python -m thea certs  [--host thea.local]    make the home's own TLS certificates (no internet)
 python -m thea node-secret <node> --type room|kitchen|door|energy|water|inverter [--room <room>]
                                              a node's login, permissions and setup code
@@ -38,7 +38,9 @@ def main() -> None:
     tok.add_argument("--db", default="data/thea.db", help="tokens live next to the database")
     mcp = sub.add_parser("mcp")
     mcp.add_argument("--hub", required=True)
-    mcp.add_argument("--token", required=True)
+    mcp.add_argument("--token", default="", help="prefer THEA_TOKEN or --token-file "
+                                                  "(arguments show in the process list)")
+    mcp.add_argument("--token-file", default="")
     mcp.add_argument("--ca", default="", help="the home CA, to trust the hub's certificate")
     certs = sub.add_parser("certs")
     certs.add_argument("--host", default="thea.local")
@@ -68,8 +70,13 @@ def main() -> None:
             raise SystemExit(f"no person '{a.person}' in {a.home}")
         print(tokens.issue(a.person))
     elif a.cmd == "mcp":
+        import os
         from .mcp_server import run as run_mcp
-        run_mcp(a.hub, a.token, a.ca)
+        token = (a.token or os.environ.get("THEA_TOKEN", "")
+                 or (Path(a.token_file).read_text().strip() if a.token_file else ""))
+        if not token:
+            raise SystemExit("give the token in THEA_TOKEN, --token-file or --token")
+        run_mcp(a.hub, token, a.ca)
     elif a.cmd == "certs":
         from .security import make_certs
         for f in make_certs(Path(a.dir), a.host):

@@ -7,6 +7,7 @@ dropped and counted (per node) so a misbehaving node shows up in the status.
 from __future__ import annotations
 
 import math
+import re
 
 from .model import Reading
 
@@ -47,6 +48,27 @@ def _str(maxlen: int = 64):
     return f
 
 
+IDENT = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+
+
+def _ident(v):
+    """An id (room, device, contact, address): letters, digits and _ . : - only.
+    Ids end up in alert titles, the status page and an assistant's context, so a
+    hacked node must not be able to smuggle markup or instructions in through them."""
+    if not isinstance(v, str) or not IDENT.match(v):
+        raise ValueError
+    return v
+
+
+def _text(maxlen: int = 64):
+    """Short free text from a node (a relay's reason): plain printable words only."""
+    def f(v):
+        if not isinstance(v, str) or len(v) > maxlen or not re.match(r"^[A-Za-z0-9 _.,:()%-]*$", v):
+            raise ValueError
+        return v
+    return f
+
+
 def _choice(*opts):
     def f(v):
         if v not in opts:
@@ -66,23 +88,23 @@ SCHEMA: dict[str, dict[str, tuple]] = {
     "co2": {"ppm": (PPM, True)},
     "pm25": {"ppm": (_num(0, 2000), True)},
     "smoke": {"detected": (_bool, False), "value": (_num(0, 100_000), False)},
-    "power": {"circuit": (_str(), True), "watts": (_num(0, 100_000), True)},
-    "tank": {"level_pct": (_num(0, 100), True), "tank": (_str(), False)},
-    "leak": {"wet": (_bool, True), "id": (_str(), False)},
-    "contact": {"id": (_str(), True), "open": (_bool, True)},
+    "power": {"circuit": (_ident, True), "watts": (_num(0, 100_000), True)},
+    "tank": {"level_pct": (_num(0, 100), True), "tank": (_ident, False)},
+    "leak": {"wet": (_bool, True), "id": (_ident, False)},
+    "contact": {"id": (_ident, True), "open": (_bool, True)},
     "vibration": {"g": (_num(0, 50), False), "level": (_num(0, 50), False),
                   "threshold": (_num(0, 50), False)},
-    "ble": {"addr": (_str(32), True), "rssi": (_int(-127, 20), True)},
-    "wifi_seen": {"mac": (_str(32), True)},
-    "geofence": {"person": (_str(), True), "state": (_choice("left", "arrived", "approaching"), True)},
+    "ble": {"addr": (_ident, True), "rssi": (_int(-127, 20), True)},
+    "wifi_seen": {"mac": (_ident, True)},
+    "geofence": {"person": (_ident, True), "state": (_choice("left", "arrived", "approaching"), True)},
     "weather": {"temp": (_num(-30, 60), False), "humidity": (_num(0, 100), False),
                 "rain": (_bool, False)},
     "inverter": {"mains": (_bool, True), "battery_v": (_num(0, 100), False),
                  "load_w": (_num(0, 20_000), False), "battery_wh": (_num(0, 100_000), False),
                  "soc": (_num(0, 1), False), "cells_12v": (_int(1, 8), False)},
-    "setpoint": {"temp": (_num(16, 32), True), "person": (_str(), False)},
+    "setpoint": {"temp": (_num(16, 32), True), "person": (_ident, False)},
     "status": {"value": (_choice("online", "offline"), True)},
-    "relay": {"device": (_str(), True), "on": (_bool, True), "why": (_str(64), False)},
+    "relay": {"device": (_ident, True), "on": (_bool, True), "why": (_text(64), False)},
 }
 # pm25 sensors report µg/m³; accept "value" or "ugm3" as aliases for the one number
 ALIASES = {"gas": {"value": "ppm"}, "co2": {"value": "ppm"},
@@ -94,7 +116,9 @@ def clean(r: Reading) -> Reading | None:
     schema = SCHEMA.get(r.kind)
     if schema is None or not isinstance(r.value, dict):
         return None
-    if not isinstance(r.room, str) or len(r.room) > 64:
+    if not isinstance(r.room, str) or (r.room and not IDENT.match(r.room)):
+        return None
+    if r.node and (not isinstance(r.node, str) or not IDENT.match(r.node)):
         return None
     raw = dict(r.value)
     for alias, field in ALIASES.get(r.kind, {}).items():

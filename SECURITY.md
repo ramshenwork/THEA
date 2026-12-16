@@ -9,6 +9,7 @@ THEA runs entirely inside the home. Out of the box it makes **no internet calls*
 | Weather | off | `"privacy": {"weather": "sensor"}` for an outdoor node (still local), or `"open-meteo"` **and** `"internet": true` |
 | Phone alerts | local ntfy server on the hub | Phones get alerts on home Wi-Fi, or anywhere over a VPN (e.g. WireGuard/Tailscale) into the home. A public ntfy server or internet webhook needs `"internet": true` |
 | Firmware updates | over the home network only (password-protected OTA) | n/a |
+| Assistant model | none: plain parser only | `assistant.llm_url` to a llama.cpp/Ollama server on the home network; an outside address also needs `"internet": true` |
 | Anything else | nothing | n/a |
 
 With `"internet": false` the hub refuses to send alerts to any address outside
@@ -35,6 +36,14 @@ for 30 minutes.
   person's token, is logged with who asked, and passes the same safety rules as
   THEA's own automation. Someone else's bedroom can be changed only by its owner.
 - The status page and API use the same TLS certificates and per-person tokens.
+  Each connection's TLS handshake runs on its own thread with a timeout, so a
+  stalled client can't block the API. Everything the page shows is escaped, and
+  ids from nodes are limited to letters, digits and `_ . : -`, so a hacked node
+  can't inject markup into the page or instructions into an assistant's context.
+- People see and acknowledge only alerts meant for them (or for everyone). Switching
+  is limited to 20 requests a minute per person.
+- The MCP server takes the token from `THEA_TOKEN` or a file (not the process
+  list), never follows redirects with it, and warns on plain http.
 - Wi-Fi passwords are never in the firmware; nodes get them over Bluetooth at
   setup, protected by a per-node setup code.
 - The firmware won't compile while any secret is still the example value.

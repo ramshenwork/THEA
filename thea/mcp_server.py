@@ -3,7 +3,10 @@ THEA as an MCP server (stdio), so a household member's own AI assistant can
 ask about the home. It talks to the hub's local API with that person's token,
 so it sees exactly what that person may see, nothing more.
 
-  python -m thea mcp --hub http://thea.local:8420 --token <token>
+  THEA_TOKEN=<token> python -m thea mcp --hub https://thea.local:8420 --ca data/tls/ca.pem
+
+The token comes from THEA_TOKEN or --token-file, so it doesn't show up in the
+process list the way a --token argument would.
 
 Tools: home_status, active_alerts, acknowledge_alert, set_my_comfort,
        list_devices, control_device.
@@ -18,6 +21,7 @@ from __future__ import annotations
 import json
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 PROTOCOL = "2024-11-05"
@@ -57,11 +61,24 @@ TOOLS = [
 ]
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):     # never carry the token to another address
+        return None
+
+
 class HubClient:
     def __init__(self, base: str, token: str, ca: str = ""):
         import ssl
         self.base, self.token = base.rstrip("/"), token
         self.ctx = ssl.create_default_context(cafile=ca) if ca else None
+        handlers = [_NoRedirect()]
+        if self.ctx:
+            handlers.append(urllib.request.HTTPSHandler(context=self.ctx))
+        self.opener = urllib.request.build_opener(*handlers)
+        host = urllib.parse.urlsplit(self.base).hostname or ""
+        if self.base.startswith("http://") and host not in ("localhost", "127.0.0.1", "::1"):
+            print("thea mcp: warning: plain http, the token crosses the network unencrypted; "
+                  "use https and --ca", file=sys.stderr)
 
     def call(self, method: str, path: str, body: dict | None = None):
         req = urllib.request.Request(self.base + path, method=method,
@@ -69,15 +86,20 @@ class HubClient:
                                      headers={"Authorization": f"Bearer {self.token}",
                                               "Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=10, context=self.ctx) as r:
+            with self.opener.open(req, timeout=10) as r:
                 return json.loads(r.read())
         except urllib.error.HTTPError as e:      # a refusal still carries THEA's reason
-            if e.code == 409:
+            if e.code in (409, 429):
                 return json.loads(e.read())
-            raise
+            if e.code == 401:
+                raise RuntimeError("the hub refused this token (revoked?)") from None
+            raise RuntimeError(f"hub answered HTTP {e.code}") from None
 
 
 def handle(msg: dict, hub: HubClient) -> dict | None:
+    if not isinstance(msg, dict):
+        return {"jsonrpc": "2.0", "id": None,
+                "error": {"code": -32600, "message": "invalid request"}}
     mid, method = msg.get("id"), msg.get("method")
     if mid is None:
         return None                                     # notification
@@ -87,8 +109,9 @@ def handle(msg: dict, hub: HubClient) -> dict | None:
     elif method == "tools/list":
         result = {"tools": TOOLS}
     elif method == "tools/call":
-        name = msg.get("params", {}).get("name")
-        args = msg.get("params", {}).get("arguments") or {}
+        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+        name = params.get("name")
+        args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
         try:
             if name == "home_status":
                 out = hub.call("GET", "/api/status")
@@ -131,8 +154,15 @@ def run(hub_url: str, token: str, ca: str = "") -> None:
         try:
             msg = json.loads(line)
         except json.JSONDecodeError:
+            reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
+            sys.stdout.write(json.dumps(reply) + "\n")
+            sys.stdout.flush()
             continue
-        reply = handle(msg, hub)
+        try:
+            reply = handle(msg, hub)
+        except Exception as exc:                      # never let one call end the session
+            reply = {"jsonrpc": "2.0", "id": msg.get("id") if isinstance(msg, dict) else None,
+                     "error": {"code": -32603, "message": str(exc)}}
         if reply is not None:
             sys.stdout.write(json.dumps(reply) + "\n")
             sys.stdout.flush()

@@ -1,0 +1,22 @@
+# Local language model for THEA's assistant (llama.cpp), on the hub itself.
+# Listens on 127.0.0.1 only: it has no login, so never expose it to the network.
+# Copy to /etc/systemd/system/llama.service, then:
+#   sudo systemctl daemon-reload && sudo systemctl enable --now llama
+# and in home.json:  "assistant": {"llm_url": "http://127.0.0.1:8080/v1", "model": "local"}
+[Unit]
+Description=Local LLM for THEA (llama.cpp)
+After=network.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/llama.cpp
+ExecStart=/home/pi/llama.cpp/build/bin/llama-server -m /home/pi/models/qwen2.5-1.5b-instruct-q8_0.gguf --jinja --host 127.0.0.1 --port 8080 -c 4096 -t 4 --cache-reuse 256
+Restart=always
+RestartSec=10
+Nice=5
+NoNewPrivileges=true
+ProtectSystem=strict
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
